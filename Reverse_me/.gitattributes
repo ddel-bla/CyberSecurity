@@ -1,5 +1,4 @@
-* text=auto eol=lf
-*.pdf binary
+# The crackmes are ELF executables: never treat them as text.
 binary/level1 binary
 binary/level2 binary
 binary/level3 binary

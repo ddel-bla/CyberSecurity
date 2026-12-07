@@ -1,0 +1,5 @@
+# Normalize line endings to LF for every text file; let git detect binaries.
+* text=auto eol=lf
+
+# Always treat PDFs as binary (never munge line endings).
+*.pdf binary
