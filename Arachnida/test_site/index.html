@@ -1,0 +1,336 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Arachnida - user manual &amp; test site</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="inner">
+    <a class="brand" href="#top">Arachnida <span>test site</span></a>
+    <nav>
+      <a href="#spider">spider</a>
+      <a href="#scorpion">scorpion</a>
+      <a href="#anonymize">Anonymize</a>
+      <a href="#checklist">Checklist</a>
+      <a href="#gallery">Depth 0 gallery</a>
+    </nav>
+  </div>
+</header>
+
+<main id="top">
+
+  <div class="hero">
+    <h1>Arachnida: user manual</h1>
+    <p>This page explains how to use <code>spider</code> and <code>scorpion</code>, and it is also
+       the starting point of a small local website built to test them. Every image here has
+       known metadata and every page is at a known depth, so you can check each result.</p>
+    <p class="hero-note">Run the commands below from the root of the repository, in another
+       terminal while the server is running. If the site runs on another port, the URLs in the
+       commands are already updated.</p>
+    <div class="badges">
+      <span class="badge">Cybersecurity Piscine</span>
+      <span class="badge">Web scraping</span>
+      <span class="badge">EXIF &amp; metadata</span>
+      <span class="badge">Works offline</span>
+    </div>
+  </div>
+
+  <!-- ================================================================== -->
+  <section id="spider">
+    <h2><span class="num">1</span> spider</h2>
+    <p class="lead">Downloads the images of a website, following links recursively if asked to.</p>
+
+    <div class="cmd"><pre><span class="p">$ </span>./spider [-r] [-l N] [-p PATH] URL</pre></div>
+
+    <div class="table-wrap"><table>
+      <tr><th>Option</th><th>Meaning</th><th>Default</th></tr>
+      <tr><td><code>-r</code></td><td>Follow the links of the page and download the images of every page found.</td><td>off: only the given page</td></tr>
+      <tr><td><code>-l N</code></td><td>Maximum depth of the recursion. Only valid together with <code>-r</code>.</td><td>5</td></tr>
+      <tr><td><code>-p PATH</code></td><td>Folder where the images are saved. Created if it does not exist.</td><td><code>./data/</code></td></tr>
+      <tr><td><code>-h</code></td><td>Show the help.</td><td></td></tr>
+    </table></div>
+
+    <h3>How it works</h3>
+    <div class="grid">
+      <div class="card"><h4>Images it finds</h4><p><code>&lt;img&gt;</code> and <code>&lt;source&gt;</code> tags (<code>src</code>, <code>data-src</code>, <code>srcset</code>) and links that point straight to an image.</p></div>
+      <div class="card"><h4>Extensions</h4><p><code>.jpg</code>, <code>.jpeg</code>, <code>.png</code>, <code>.gif</code> and <code>.bmp</code>. Anything else (<code>.webp</code>, <code>.svg</code>…) is ignored.</p></div>
+      <div class="card"><h4>Links it follows</h4><p>Only pages on the same domain as the start URL. Images can come from any domain.</p></div>
+      <div class="card"><h4>No duplicates</h4><p>Each page is visited once and each image downloaded once. Same file name in another folder: saved as <code>photo_1.jpg</code>, never overwritten.</p></div>
+    </div>
+
+    <h3>Test scenarios on this site</h3>
+    <p>Each row lists the images that should end up in the folder. Use a new folder (or empty
+       <code>./data</code>) before each run, otherwise files from the previous run are still there.</p>
+
+    <div class="table-wrap"><table>
+      <tr><th>Command</th><th>Pages crawled</th><th>Images</th><th>New images in this run</th></tr>
+      <tr><td><code>./spider <span class="url">http://localhost:8000/</span></code></td><td>index</td><td class="n">4</td><td>camera.jpg, logo.png, banner.gif, photo.jpg</td></tr>
+      <tr><td><code>./spider -r -l 0 <span class="url">http://localhost:8000/</span></code></td><td>index</td><td class="n">4</td><td>same as without <code>-r</code></td></tr>
+      <tr><td><code>./spider -r -l 1 <span class="url">http://localhost:8000/</span></code></td><td>+ level 1</td><td class="n">6</td><td>+ level1.bmp, photo_1.jpg (one 404 error for missing.jpg is expected)</td></tr>
+      <tr><td><code>./spider -r -l 2 <span class="url">http://localhost:8000/</span></code></td><td>+ level 2</td><td class="n">7</td><td>+ level2.jpg</td></tr>
+      <tr><td><code>./spider -r -l 3 <span class="url">http://localhost:8000/</span></code></td><td>+ level 3</td><td class="n">8</td><td>+ level3.png</td></tr>
+      <tr><td><code>./spider -r -l 4 <span class="url">http://localhost:8000/</span></code></td><td>+ level 4</td><td class="n">9</td><td>+ level4.gif</td></tr>
+      <tr><td><code>./spider -r <span class="url">http://localhost:8000/</span></code></td><td>+ level 5 (default)</td><td class="n">10</td><td>+ level5.jpg</td></tr>
+      <tr><td><code>./spider -r -l 6 <span class="url">http://localhost:8000/</span></code></td><td>+ level 6</td><td class="n">11</td><td>+ level6.png</td></tr>
+    </table></div>
+
+    <h3>Try it</h3>
+    <div class="cmd"><pre><span class="c"># default depth (5) and default folder (./data/)</span>
+<span class="p">$ </span>rm -rf data
+<span class="p">$ </span>./spider -r <span class="url">http://localhost:8000/</span>
+<span class="p">$ </span>ls data
+
+<span class="c"># custom depth and folder</span>
+<span class="p">$ </span>./spider -r -l 2 -p /tmp/spider_test <span class="url">http://localhost:8000/</span>
+<span class="p">$ </span>ls /tmp/spider_test</pre></div>
+
+    <h3>Site map</h3>
+    <p>The pages are chained, so each one is exactly one level deeper than the previous one.
+       This page only links to level 1; the other boxes below are not links on purpose,
+       otherwise every level would be at depth 1.</p>
+    <div class="depthmap">
+      <span class="node current">index<small>depth 0 · 4 images</small></span><span class="arrow">→</span>
+      <span class="node">level 1<small>2 new + traps</small></span><span class="arrow">→</span>
+      <span class="node">level 2<small>1 image</small></span><span class="arrow">→</span>
+      <span class="node">level 3<small>1 image</small></span><span class="arrow">→</span>
+      <span class="node">level 4<small>1 image</small></span><span class="arrow">→</span>
+      <span class="node">level 5<small>1 image</small></span><span class="arrow">→</span>
+      <span class="node">level 6<small>beyond default</small></span>
+    </div>
+
+    <h3>Traps built into the site</h3>
+    <div class="table-wrap"><table>
+      <tr><th>Case</th><th>Where</th><th>Expected behaviour</th></tr>
+      <tr><td>Image in a <code>srcset</code> only</td><td>index (photo.jpg)</td><td><span class="tag yes">downloaded</span></td></tr>
+      <tr><td>Image reachable only through an <code>&lt;a href&gt;</code></td><td>index (banner.gif)</td><td><span class="tag yes">downloaded</span></td></tr>
+      <tr><td><code>.webp</code> and <code>.svg</code> images</td><td>index</td><td><span class="tag no">ignored</span></td></tr>
+      <tr><td>Link to another domain</td><td>index (example.com)</td><td><span class="tag no">not followed</span></td></tr>
+      <tr><td>Links to sections of the same page (<code>#spider</code>…)</td><td>index</td><td><span class="tag skip">visited once</span></td></tr>
+      <tr><td>Same image used again</td><td>level 1 (camera.jpg)</td><td><span class="tag skip">downloaded once</span></td></tr>
+      <tr><td>Same file name, different folder</td><td>level 1 (other/photo.jpg)</td><td><span class="tag yes">saved as photo_1.jpg</span></td></tr>
+      <tr><td>Broken image (404)</td><td>level 1 (missing.jpg)</td><td><span class="tag skip">error shown, crawl goes on</span></td></tr>
+      <tr><td>Links back to pages already visited</td><td>every level</td><td><span class="tag skip">no loop</span></td></tr>
+    </table></div>
+
+    <h3>Error handling</h3>
+    <div class="cmd"><pre><span class="p">$ </span>./spider -l 2 <span class="url">http://localhost:8000/</span>        <span class="c"># error: option -l requires -r</span>
+<span class="p">$ </span>./spider -r -l -1 <span class="url">http://localhost:8000/</span>     <span class="c"># error: depth must be non-negative</span>
+<span class="p">$ </span>./spider -r -l abc <span class="url">http://localhost:8000/</span>    <span class="c"># error: invalid int value</span>
+<span class="p">$ </span>./spider ftp://localhost/                  <span class="c"># error: invalid URL</span>
+<span class="p">$ </span>./spider http://localhost:9999/            <span class="c"># cannot fetch page (nothing listening)</span>
+<span class="p">$ </span>./spider                                   <span class="c"># usage + missing URL</span></pre></div>
+  </section>
+
+  <!-- ================================================================== -->
+  <section id="scorpion">
+    <h2><span class="num">2</span> scorpion</h2>
+    <p class="lead">Shows the file attributes, image properties, format metadata and EXIF data
+       (including the Exif and GPS sections) of one or more images.</p>
+
+    <div class="cmd"><pre><span class="p">$ </span>./scorpion FILE1 [FILE2 ...]
+<span class="p">$ </span>./scorpion -a FILE1 [FILE2 ...]     <span class="c"># anonymize, see section 3</span></pre></div>
+
+    <h3>What it shows</h3>
+    <div class="grid">
+      <div class="card"><h4>File</h4><p>Name, path, size, creation date, modification and access dates, permissions.</p></div>
+      <div class="card"><h4>Image</h4><p>Format, dimensions, color mode, number of frames (animated GIF).</p></div>
+      <div class="card"><h4>Format metadata</h4><p>PNG text chunks, JPEG comment, XMP, GIF comment and loop, DPI, ICC profile size.</p></div>
+      <div class="card"><h4>EXIF</h4><p>Camera, dates, software, author, copyright, exposure settings and GPS position.</p></div>
+    </div>
+
+    <h3>Expected metadata of the test images</h3>
+    <p>Run it on the downloaded copies, or directly on <code>test_site/images/</code>.</p>
+    <div class="cmd"><pre><span class="p">$ </span>./scorpion data/camera.jpg data/logo.png data/banner.gif</pre></div>
+
+    <div class="table-wrap"><table>
+      <tr><th>File</th><th>What scorpion should show</th></tr>
+      <tr><td><code>camera.jpg</code></td><td>Make <b>Canon</b>, model <b>Canon EOS R6</b>, artist and copyright <b>Jane Doe</b>, software <b>Adobe Lightroom 7.2</b>, taken <b>2026:07:14 18:32:05</b>, lens, ISO 200, f/2.8. GPS <b>48° 51′ 30″ N, 2° 17′ 40″ E</b> (the Eiffel Tower). Also an XMP block, a comment "Holiday trip - do not share" and an ICC profile.</td></tr>
+      <tr><td><code>logo.png</code></td><td>PNG text: author <b>John Smith</b>, software <b>GIMP 2.10</b>, a description and a comment "Secret project codename: ARACHNE", 300 DPI. EXIF from an <b>iPhone 15 Pro</b> with GPS <b>40° 25′ N, 3° 42′ W</b> (Madrid).</td></tr>
+      <tr><td><code>banner.gif</code></td><td>Animated, <b>3 frames</b>, 600 ms each, infinite loop. Comment "Made by Jane Doe for the marketing team". No EXIF (GIF cannot hold it).</td></tr>
+      <tr><td><code>photo.jpg</code></td><td>EXIF from a <b>Nikon Z6 II</b>, 2025:12:24. No GPS.</td></tr>
+      <tr><td><code>level1.bmp</code></td><td>Only file attributes and image properties: BMP cannot hold EXIF.</td></tr>
+      <tr><td><code>photo_1.jpg</code></td><td>EXIF from a <b>Sony ILCE-7M4</b>, artist <b>Alex Roe</b>.</td></tr>
+      <tr><td><code>level2.jpg</code></td><td>EXIF from a <b>Fujifilm X-T5</b>, GPS <b>35° 39′ N, 139° 44′ E</b> (Tokyo).</td></tr>
+      <tr><td><code>level3.png</code></td><td>PNG text: author <b>Alex Roe</b> and a creation time. No EXIF.</td></tr>
+      <tr><td><code>level4.gif</code></td><td>Animated, 3 frames, comment "Depth 4 animation".</td></tr>
+      <tr><td><code>level5.jpg</code></td><td>EXIF from a <b>Google Pixel 9</b>, GPS <b>33° 51′ S, 151° 12′ E</b> (Sydney).</td></tr>
+      <tr><td><code>level6.png</code></td><td>No metadata at all.</td></tr>
+    </table></div>
+
+    <h3>Error handling</h3>
+    <p>The <code>test_site/samples/</code> folder holds files made to fail. They are not linked
+       from the site, so spider never downloads them. An error does not stop the other files.</p>
+    <div class="cmd"><pre><span class="p">$ </span>./scorpion test_site/samples/clean.png     <span class="c"># valid image, "No EXIF data found."</span>
+<span class="p">$ </span>./scorpion test_site/samples/fake.jpg      <span class="c"># text file named .jpg: cannot process image</span>
+<span class="p">$ </span>./scorpion test_site/samples/notes.txt     <span class="c"># unsupported extension</span>
+<span class="p">$ </span>./scorpion nothing_here.png                <span class="c"># file not found</span>
+<span class="p">$ </span>./scorpion                                 <span class="c"># usage</span>
+<span class="p">$ </span>./scorpion test_site/samples/* data/camera.jpg   <span class="c"># errors and a valid file together</span></pre></div>
+  </section>
+
+  <!-- ================================================================== -->
+  <section id="anonymize">
+    <h2><span class="num">3</span> Anonymize metadata (<code>-a</code>)</h2>
+    <p class="lead">Removes every piece of metadata from the files, in place. The image is not
+       re-encoded: scorpion walks through the blocks of each format, copies the ones that make
+       up the image and drops the ones that hold metadata, so the quality stays the same.</p>
+
+    <div class="table-wrap"><table>
+      <tr><th>Format</th><th>Removed</th><th>Kept</th></tr>
+      <tr><td>JPEG</td><td>EXIF (camera, GPS, author…), XMP, ICC profile, Photoshop/IPTC, comments</td><td>APP0 JFIF, APP14 Adobe (needed for CMYK colors), image data</td></tr>
+      <tr><td>PNG</td><td><code>tEXt</code>, <code>iTXt</code>, <code>zTXt</code>, <code>eXIf</code>, <code>tIME</code>, <code>iCCP</code>, <code>pHYs</code> and any other optional chunk</td><td>Critical chunks, transparency, gamma, APNG animation</td></tr>
+      <tr><td>GIF</td><td>Comment extensions, application extensions (XMP…)</td><td>Frames, timing, transparency, loop count</td></tr>
+      <tr><td>BMP</td><td>Embedded ICC profile, if any (BMP cannot hold EXIF)</td><td>Pixels</td></tr>
+    </table></div>
+
+    <div class="note warn"><strong>Warning:</strong> the files are overwritten. Anonymize the
+       copies downloaded by spider, not <code>test_site/images/</code>. If that happens, run
+       <code>python3 test_site/make_images.py</code> to restore them.</div>
+
+    <h3>Demo: before and after</h3>
+    <div class="cmd"><pre><span class="c"># 1. download the images</span>
+<span class="p">$ </span>rm -rf data &amp;&amp; ./spider -r <span class="url">http://localhost:8000/</span>
+
+<span class="c"># 2. the GPS position, author and comments are visible</span>
+<span class="p">$ </span>./scorpion data/camera.jpg
+
+<span class="c"># 3. anonymize everything: it lists what was removed from each file</span>
+<span class="p">$ </span>./scorpion -a data/*
+
+<span class="c"># 4. check: "No EXIF data found", and no trace of the author left in the bytes</span>
+<span class="p">$ </span>./scorpion data/camera.jpg data/logo.png
+<span class="p">$ </span>grep -a -l -E "Jane|Canon|GIMP|ARACHNE" data/*      <span class="c"># prints nothing</span>
+
+<span class="c"># 5. running it again finds nothing more to remove</span>
+<span class="p">$ </span>./scorpion -a data/camera.jpg</pre></div>
+    <div class="note ok"><strong>Tip:</strong> open an anonymized file in an image viewer: it
+       looks exactly the same as before.</div>
+  </section>
+
+  <!-- ================================================================== -->
+  <section id="checklist">
+    <h2><span class="num">4</span> Evaluation checklist</h2>
+    <p class="lead">Click to tick. Progress is kept in this browser while the page is open.</p>
+    <div class="progress"><div class="bar"><i id="bar"></i></div><span id="count">0 / 0</span></div>
+    <div class="table-wrap">
+      <ul class="checklist" id="checklist">
+        <li><label><input type="checkbox"><span>No <code>wget</code>, no <code>scrapy</code>: the logic of both programs is written by hand.</span></label></li>
+        <li><label><input type="checkbox"><span>spider without <code>-r</code> downloads only the images of the given page (4).</span></label></li>
+        <li><label><input type="checkbox"><span><code>-r</code> without <code>-l</code> stops at depth 5 (10 images, no level6.png).</span></label></li>
+        <li><label><input type="checkbox"><span><code>-r -l N</code> respects the depth (see the scenario table).</span></label></li>
+        <li><label><input type="checkbox"><span><code>-l</code> without <code>-r</code> is rejected.</span></label></li>
+        <li><label><input type="checkbox"><span>Default folder is <code>./data/</code>; <code>-p PATH</code> saves elsewhere and creates the folder.</span></label></li>
+        <li><label><input type="checkbox"><span>Only <code>.jpg .jpeg .png .gif .bmp</code> are downloaded (no .webp, no .svg).</span></label></li>
+        <li><label><input type="checkbox"><span>No infinite loop, no duplicate downloads, no overwritten files.</span></label></li>
+        <li><label><input type="checkbox"><span>Errors (404, invalid URL, unreachable host) are reported without crashing.</span></label></li>
+        <li><label><input type="checkbox"><span>scorpion accepts several files and handles all spider extensions.</span></label></li>
+        <li><label><input type="checkbox"><span>scorpion shows the creation date and other basic attributes.</span></label></li>
+        <li><label><input type="checkbox"><span>scorpion shows EXIF data, including GPS (camera.jpg).</span></label></li>
+        <li><label><input type="checkbox"><span>scorpion handles missing, fake and unsupported files.</span></label></li>
+        <li><label><input type="checkbox"><span>Extra: <code>-a</code> removes the metadata without changing the image.</span></label></li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- ================================================================== -->
+  <section id="gallery">
+    <h2><span class="num">5</span> Depth 0 gallery</h2>
+    <p class="lead">These are the images spider must find on this page. Continue to the
+       <a href="pages/level1.html">level 1 page</a> to go one level deeper.</p>
+
+    <div class="gallery">
+      <figure>
+        <img src="images/camera.jpg" alt="camera.jpg">
+        <figcaption><b>camera.jpg</b><br>Normal <code>&lt;img src&gt;</code>. Full EXIF with GPS, XMP, ICC and a comment.<br><span class="tag yes">downloaded</span></figcaption>
+      </figure>
+      <figure>
+        <img src="images/logo.png" alt="logo.png">
+        <figcaption><b>logo.png</b><br>PNG text chunks, EXIF, GPS and DPI.<br><span class="tag yes">downloaded</span></figcaption>
+      </figure>
+      <figure>
+        <div class="placeholder"><span>Only reachable through a link:<br><a href="images/banner.gif">open banner.gif</a></span></div>
+        <figcaption><b>banner.gif</b><br>No <code>&lt;img&gt;</code> tag, just an <code>&lt;a href&gt;</code>. Animated, with a comment and XMP.<br><span class="tag yes">downloaded</span></figcaption>
+      </figure>
+      <figure>
+        <img srcset="images/photo.jpg 1x" alt="photo.jpg">
+        <figcaption><b>photo.jpg</b><br>Declared only in <code>srcset</code>, without <code>src</code>.<br><span class="tag yes">downloaded</span></figcaption>
+      </figure>
+      <figure>
+        <img src="images/ignored.webp" alt="ignored.webp">
+        <figcaption><b>ignored.webp</b><br>Not one of the required extensions.<br><span class="tag no">ignored</span></figcaption>
+      </figure>
+      <figure>
+        <img src="images/icon.svg" alt="icon.svg">
+        <figcaption><b>icon.svg</b><br>Not one of the required extensions.<br><span class="tag no">ignored</span></figcaption>
+      </figure>
+    </div>
+
+    <h3>Links on this page</h3>
+    <div class="table-wrap"><table>
+      <tr><th>Link</th><th>Expected behaviour</th></tr>
+      <tr><td><a href="pages/level1.html">Level 1 page</a></td><td><span class="tag yes">followed with -r</span></td></tr>
+      <tr><td><a href="https://example.com/">example.com</a> (external)</td><td><span class="tag no">not followed: other domain</span></td></tr>
+      <tr><td><a href="#top">Back to top</a></td><td><span class="tag skip">same page, visited once</span></td></tr>
+    </table></div>
+
+    <nav class="pager">
+      <span></span>
+      <a class="next" href="pages/level1.html"><small>Next: depth 1</small>Level 1 →</a>
+    </nav>
+  </section>
+
+</main>
+
+<footer>Arachnida · Cybersecurity Piscine · local test site</footer>
+
+<script>
+  // Use the real address of the server in the commands (in case of another port).
+  if (location.protocol.startsWith("http")) {
+    const base = location.origin + "/";
+    document.querySelectorAll(".url").forEach(el => { el.textContent = base; });
+  }
+
+  // "Copy" button on every command block (prompts and comments are not copied).
+  document.querySelectorAll(".cmd").forEach(block => {
+    const btn = document.createElement("button");
+    btn.className = "copy";
+    btn.type = "button";
+    btn.textContent = "Copy";
+    btn.addEventListener("click", async () => {
+      const pre = block.querySelector("pre").cloneNode(true);
+      pre.querySelectorAll(".p, .c").forEach(el => el.remove());
+      const text = pre.textContent.split("\n").map(l => l.trimEnd())
+                      .filter(l => l.length).join("\n");
+      try {
+        await navigator.clipboard.writeText(text);
+        btn.textContent = "Copied";
+      } catch {
+        btn.textContent = "Select manually";
+      }
+      btn.classList.add("done");
+      setTimeout(() => { btn.textContent = "Copy"; btn.classList.remove("done"); }, 1500);
+    });
+    block.appendChild(btn);
+  });
+
+  // Evaluation checklist with progress, kept in sessionStorage.
+  const boxes = [...document.querySelectorAll("#checklist input")];
+  const KEY = "arachnida-checklist";
+  let saved = [];
+  try { saved = JSON.parse(sessionStorage.getItem(KEY)) || []; } catch {}
+  boxes.forEach((b, i) => { b.checked = !!saved[i]; });
+  function update() {
+    const done = boxes.filter(b => b.checked).length;
+    document.getElementById("count").textContent = `${done} / ${boxes.length}`;
+    document.getElementById("bar").style.width = `${100 * done / boxes.length}%`;
+    try { sessionStorage.setItem(KEY, JSON.stringify(boxes.map(b => b.checked))); } catch {}
+  }
+  boxes.forEach(b => b.addEventListener("change", update));
+  update();
+</script>
+</body>
+</html>

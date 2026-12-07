@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""ft_otp - TOTP (RFC 6238) one-time password generator built on HOTP (RFC 4226).
+
+Usage:
+    ./ft_otp -g KEY     store a hexadecimal key (>= 64 chars) encrypted in ft_otp.key
+    ./ft_otp -k FILE    print the 6-digit one-time password for the current time
+"""
+
+import argparse
+import hashlib
+import hmac
+import os
+import string
+import struct
+import sys
+import time
+
+from cryptography.fernet import Fernet, InvalidToken
+
+KEY_FILE = "ft_otp.key"
+MIN_KEY_LENGTH = 64
+DIGITS = 6           # length of the one-time password
+TIME_STEP = 30       # seconds each password is valid (RFC 6238 default)
+
+# The key that encrypts ft_otp.key. It is kept outside the project folder,
+# readable only by the user, so ft_otp.key alone is useless if it leaks.
+MASTER_DIR = os.path.join(os.path.expanduser("~"), ".ft_otp")
+MASTER_FILE = os.path.join(MASTER_DIR, "master.key")
+
+
+class OTPError(Exception):
+    pass
+
+
+# ---------------------------------------------------------------------------
+# HOTP / TOTP
+# ---------------------------------------------------------------------------
+
+def hotp(key, counter, digits=DIGITS):
+    """HOTP (RFC 4226, section 5.3)."""
+    # 1. HMAC-SHA1 of the counter, written as 8 bytes big-endian
+    msg = struct.pack(">Q", counter)
+    digest = hmac.new(key, msg, hashlib.sha1).digest()        # 20 bytes
+    # 2. Dynamic truncation: the last 4 bits choose where to read 4 bytes
+    offset = digest[-1] & 0x0F
+    code = struct.unpack(">I", digest[offset:offset + 4])[0]
+    code &= 0x7FFFFFFF                                         # drop the sign bit
+    # 3. Keep the last `digits` decimal digits, padded with zeros
+    return str(code % 10 ** digits).zfill(digits)
+
+
+def totp(key, now=None):
+    """TOTP (RFC 6238): HOTP where the counter is the number of 30-second
+    steps since 1970-01-01 00:00:00 UTC."""
+    if now is None:
+        now = time.time()
+    return hotp(key, int(now // TIME_STEP))
+
+
+# ---------------------------------------------------------------------------
+# Key handling
+# ---------------------------------------------------------------------------
+
+def read_hex_key(arg):
+    """The key is read from the file `arg`, or taken as the argument itself
+    if no such file exists."""
+    if os.path.isfile(arg):
+        try:
+            with open(arg, "r", encoding="utf-8") as f:
+                key = f.read()
+        except (OSError, UnicodeDecodeError) as e:
+            raise OTPError(f"cannot read '{arg}': {e}")
+    else:
+        key = arg
+    key = key.strip()   # tolerate the newline added by `echo` or an editor
+    if (len(key) < MIN_KEY_LENGTH or len(key) % 2 != 0
+            or not all(c in string.hexdigits for c in key)):
+        raise OTPError(f"key must be {MIN_KEY_LENGTH} hexadecimal characters.")
+    return key.lower()
+
+
+def write_private(path, data):
+    """Write a file readable and writable only by its owner (mode 600)."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
+    os.chmod(path, 0o600)   # also fixes the mode if the file already existed
+
+
+def master_key(create):
+    """Return the key used to encrypt ft_otp.key (created on first use)."""
+    if os.path.isfile(MASTER_FILE):
+        with open(MASTER_FILE, "rb") as f:
+            return f.read().strip()
+    if not create:
+        raise OTPError(f"no master key found in {MASTER_FILE}: "
+                       "save a key first with -g.")
+    os.makedirs(MASTER_DIR, mode=0o700, exist_ok=True)
+    key = Fernet.generate_key()
+    write_private(MASTER_FILE, key)
+    return key
+
+
+def save_key(arg):
+    hex_key = read_hex_key(arg)
+    token = Fernet(master_key(create=True)).encrypt(hex_key.encode())
+    write_private(KEY_FILE, token)
+    print(f"Key was successfully saved in {KEY_FILE}.")
+
+
+def load_key(path):
+    try:
+        with open(path, "rb") as f:
+            token = f.read().strip()
+    except OSError as e:
+        raise OTPError(f"cannot read '{path}': {e.strerror.lower()}.")
+    try:
+        hex_key = Fernet(master_key(create=False)).decrypt(token).decode()
+    except (InvalidToken, ValueError):
+        raise OTPError(f"'{path}' is not a valid key file "
+                       "(not encrypted by ft_otp -g, modified, or made on another machine).")
+    return bytes.fromhex(hex_key)
+
+
+# ---------------------------------------------------------------------------
+# Command line
+# ---------------------------------------------------------------------------
+
+def main():
+    parser = argparse.ArgumentParser(
+        prog=sys.argv[0],
+        description="Generate time-based one-time passwords (TOTP, 6 digits).")
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("-g", metavar="KEY",
+                       help=f"hexadecimal key of at least {MIN_KEY_LENGTH} characters "
+                            f"(or a file containing it), saved encrypted in {KEY_FILE}")
+    group.add_argument("-k", metavar="FILE",
+                       help=f"print the one-time password for the key stored in FILE "
+                            f"(usually {KEY_FILE})")
+    args = parser.parse_args()
+
+    try:
+        if args.g is not None:
+            save_key(args.g)
+        else:
+            print(totp(load_key(args.k)))
+    except (OTPError, OSError) as e:
+        print(f"{parser.prog}: error: {e}", file=sys.stderr)
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

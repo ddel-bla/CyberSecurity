@@ -1,0 +1,30 @@
+# ft_onion - Tor configuration of the hidden service
+#
+# This Tor instance only publishes the hidden service. It is not a relay and
+# it does not offer a SOCKS proxy to other programs. It never listens on any
+# port: it connects out to the Tor network and receives the visitors through
+# those outgoing connections, so no port has to be opened.
+
+# Drop root privileges after start-up (Debian's Tor user)
+User debian-tor
+DataDirectory /var/lib/ft_onion/tor
+
+# Not a client for other programs: no SOCKS port
+SocksPort 0
+
+# The hidden service (v3, the only version supported by current Tor).
+# Tor creates its keys and its address in this folder:
+#   hostname              the .onion address
+#   hs_ed25519_secret_key the private key (whoever has it owns the address)
+HiddenServiceDir /var/lib/ft_onion/tor/hidden_service/
+
+#                 port on the .onion   ->  where Tor forwards it
+HiddenServicePort 80                       127.0.0.1:80
+HiddenServicePort 4242                     127.0.0.1:4242
+
+# Limit the streams one circuit can open, and close abusive circuits
+HiddenServiceMaxStreams 64
+HiddenServiceMaxStreamsCloseCircuit 1
+
+# Logs go to the container output (docker logs ft_onion)
+Log notice stdout

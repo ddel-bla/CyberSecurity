@@ -1,0 +1,16 @@
+#!/bin/bash
+# curl the hidden service through Tor.
+#   onion-curl [curl options] [/path]
+#   e.g.  onion-curl            onion-curl -I            onion-curl /secret.html
+# The last argument is the path if it starts with "/" (default: /).
+# --socks5-hostname: the .onion name is resolved by Tor, never by local DNS.
+set -e
+HOST=$(onion)
+path=/
+args=("$@")
+if [ $# -gt 0 ] && [[ "${args[-1]}" == /* ]]; then
+    path="${args[-1]}"
+    unset 'args[-1]'
+fi
+set -x
+exec curl --socks5-hostname 127.0.0.1:9050 --max-time 180 "${args[@]}" "http://$HOST$path"

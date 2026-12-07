@@ -1,0 +1,79 @@
+# ft_onion - OpenSSH server configuration (hardened)
+#
+# SSH listens on port 4242, only on 127.0.0.1: it is reachable only through
+# the .onion address (see torrc: HiddenServicePort 4242).
+
+# --- Network ---------------------------------------------------------------
+Port 4242
+ListenAddress 127.0.0.1
+AddressFamily inet
+
+# Host key kept in the persistent volume, so it survives a rebuild
+HostKey /var/lib/ft_onion/ssh/ssh_host_ed25519_key
+
+# --- Who can log in --------------------------------------------------------
+# Only the user "onion", never root
+AllowUsers onion
+PermitRootLogin no
+
+# Public key only: no password, no keyboard-interactive, no host-based
+AuthenticationMethods publickey
+PubkeyAuthentication yes
+AuthorizedKeysFile .ssh/authorized_keys
+PasswordAuthentication no
+PermitEmptyPasswords no
+KbdInteractiveAuthentication no
+HostbasedAuthentication no
+IgnoreRhosts yes
+UsePAM no
+
+# Refuse keys if ~/.ssh or authorized_keys can be written by others
+StrictModes yes
+
+# --- Brute force and denial of service -------------------------------------
+# 3 attempts per connection, 20 s to authenticate
+MaxAuthTries 3
+LoginGraceTime 20
+# At most 2 sessions per connection
+MaxSessions 2
+# Above 3 unauthenticated connections, drop 50% of new ones; above 10, all
+MaxStartups 3:50:10
+
+# --- Cryptography: only modern algorithms -----------------------------------
+KexAlgorithms sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org
+Ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes128-gcm@openssh.com
+MACs hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com
+HostKeyAlgorithms ssh-ed25519
+PubkeyAcceptedAlgorithms ssh-ed25519
+
+# --- No tunnels, no forwarding ----------------------------------------------
+# The server cannot be used as a proxy into the container or the Tor network
+DisableForwarding yes
+AllowTcpForwarding no
+AllowAgentForwarding no
+AllowStreamLocalForwarding no
+X11Forwarding no
+PermitTunnel no
+GatewayPorts no
+
+# --- Session ----------------------------------------------------------------
+PermitUserEnvironment no
+PermitUserRC no
+# Close idle sessions after 10 minutes (2 x 300 s without answer)
+ClientAliveInterval 300
+ClientAliveCountMax 2
+TCPKeepAlive no
+Compression no
+
+# --- Information shown --------------------------------------------------------
+Banner /etc/ssh/banner.txt
+# Do not add the Debian version to the SSH identification string
+DebianBanner no
+PrintMotd no
+PrintLastLog no
+
+# --- Logs ---------------------------------------------------------------------
+# VERBOSE logs the fingerprint of the key used for each login
+LogLevel VERBOSE
+
+Subsystem sftp internal-sftp

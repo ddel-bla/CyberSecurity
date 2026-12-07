@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Arachnida - level 2</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="inner">
+    <a class="brand" href="../">Arachnida <span>test site</span></a>
+    <nav><a href="../">Back to the manual</a></nav>
+  </div>
+</header>
+
+<main>
+  <div class="hero">
+    <h1>Level 2</h1>
+    <p>Depth 2 from the index page. One JPEG with a GPS position.</p>
+  </div>
+
+  <div class="depthmap">
+    <span class="node">index<small>depth 0</small></span><span class="arrow">→</span><span class="node">level 1<small>depth 1</small></span><span class="arrow">→</span><span class="node current">level 2<small>depth 2</small></span><span class="arrow">→</span><span class="node">level 3<small>depth 3</small></span><span class="arrow">→</span><span class="node">level 4<small>depth 4</small></span><span class="arrow">→</span><span class="node">level 5<small>depth 5</small></span><span class="arrow">→</span><span class="node">level 6<small>depth 6</small></span>
+  </div>
+
+  <section>
+    <h2>Images on this page</h2>
+    <div class="gallery">
+      <figure>
+        <img src="../images/level2.jpg" alt="level2.jpg">
+        <figcaption><b>level2.jpg</b><br>EXIF from a Fujifilm X-T5, GPS in Tokyo.<br><span class="tag yes">downloaded with -l 2 or more</span></figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section>
+    <h2>Links on this page</h2>
+    <div class="table-wrap"><table>
+      <tr><th>Link</th><th>Expected behaviour</th></tr>
+      <tr><td><a href="level1.html">Level 1 (previous)</a></td><td>already visited: not crawled again</td></tr>
+      <tr><td><a href="level3.html">Level 3 (next)</a></td><td>followed if the depth allows 3</td></tr>
+    </table></div>
+  </section>
+
+  <nav class="pager">
+    <a href="level1.html"><small>Previous</small>← Level 1</a>
+    <a class="next" href="level3.html"><small>Next: depth 3</small>Level 3 →</a>
+  </nav>
+</main>
+
+<footer>Arachnida · Cybersecurity Piscine · local test site</footer>
+</body>
+</html>

@@ -1,0 +1,15 @@
+# ft_onion tester - SSH client configuration for any .onion host
+Host *.onion
+    # ssh cannot speak SOCKS: netcat opens the connection through Tor
+    ProxyCommand nc -X 5 -x 127.0.0.1:9050 %h %p
+    Port 4242
+    User onion
+    IdentityFile /shared/id_ed25519
+    IdentitiesOnly yes
+    # Trust the host key the first time, refuse it if it changes later
+    StrictHostKeyChecking accept-new
+    UserKnownHostsFile /root/.ssh/known_hosts
+    # Reaching a hidden service can take a while
+    ConnectTimeout 180
+    # INFO shows the server banner
+    LogLevel INFO

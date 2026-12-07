@@ -1,0 +1,188 @@
+#!/usr/bin/env python3
+"""spider - recursively download images from a website.
+
+Usage: ./spider [-r] [-l N] [-p PATH] URL
+"""
+
+import argparse
+import os
+import sys
+from html.parser import HTMLParser
+from urllib.parse import urljoin, urldefrag, urlparse, unquote
+
+import requests
+
+EXTENSIONS = (".jpg", ".jpeg", ".png", ".gif", ".bmp")
+DEFAULT_DEPTH = 5
+DEFAULT_PATH = "./data/"
+TIMEOUT = 10
+HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; arachnida-spider/1.0)"}
+
+
+class LinkParser(HTMLParser):
+    """Collects image URLs and page links from an HTML document."""
+
+    def __init__(self):
+        super().__init__()
+        self.images = set()
+        self.links = set()
+        self.base = None
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag == "base" and attrs.get("href") and self.base is None:
+            self.base = attrs["href"]
+        elif tag in ("img", "source"):
+            for key in ("src", "data-src", "data-original"):
+                if attrs.get(key):
+                    self.images.add(attrs[key])
+            for key in ("srcset", "data-srcset"):
+                if attrs.get(key):
+                    for candidate in attrs[key].split(","):
+                        parts = candidate.strip().split()
+                        if parts:
+                            self.images.add(parts[0])
+        elif tag in ("a", "link") and attrs.get("href"):
+            href = attrs["href"]
+            if has_image_ext(href):
+                self.images.add(href)
+            elif tag == "a":
+                self.links.add(href)
+
+
+def has_image_ext(url):
+    path = urlparse(url).path.lower()
+    return path.endswith(EXTENSIONS)
+
+
+def normalize(url):
+    """Strip the #fragment so the same page is not visited twice."""
+    return urldefrag(url)[0]
+
+
+class Spider:
+    def __init__(self, start_url, recursive, depth, path):
+        self.start_url = start_url
+        self.domain = urlparse(start_url).netloc
+        self.max_depth = depth if recursive else 0
+        self.path = path
+        self.session = requests.Session()
+        self.session.headers.update(HEADERS)
+        self.visited_pages = set()
+        self.seen_images = set()
+        self.downloaded = 0
+
+    def run(self):
+        os.makedirs(self.path, exist_ok=True)
+        if has_image_ext(self.start_url):
+            self.download_image(self.start_url)
+        else:
+            self.crawl(self.start_url, 0)
+        print(f"\nDone: {self.downloaded} image(s) saved in '{self.path}'.")
+
+    def crawl(self, url, depth):
+        url = normalize(url)
+        if url in self.visited_pages:
+            return
+        self.visited_pages.add(url)
+
+        print(f"[depth {depth}] {url}")
+        try:
+            resp = self.session.get(url, timeout=TIMEOUT)
+            resp.raise_for_status()
+        except requests.RequestException as e:
+            print(f"  ! cannot fetch page: {e}", file=sys.stderr)
+            return
+        if "html" not in resp.headers.get("Content-Type", "").lower():
+            return
+
+        parser = LinkParser()
+        try:
+            parser.feed(resp.text)
+        except Exception as e:  # malformed HTML should not stop the crawl
+            print(f"  ! cannot parse page: {e}", file=sys.stderr)
+            return
+        base = urljoin(resp.url, parser.base) if parser.base else resp.url
+
+        for src in parser.images:
+            img_url = normalize(urljoin(base, src.strip()))
+            if img_url.startswith(("http://", "https://")) and has_image_ext(img_url):
+                self.download_image(img_url)
+
+        if depth >= self.max_depth:
+            return
+        for href in parser.links:
+            link = normalize(urljoin(base, href.strip()))
+            parsed = urlparse(link)
+            if parsed.scheme in ("http", "https") and parsed.netloc == self.domain:
+                self.crawl(link, depth + 1)
+
+    def download_image(self, url):
+        if url in self.seen_images:
+            return
+        self.seen_images.add(url)
+        try:
+            resp = self.session.get(url, timeout=TIMEOUT)
+            resp.raise_for_status()
+        except requests.RequestException as e:
+            print(f"  ! cannot download {url}: {e}", file=sys.stderr)
+            return
+        filepath = self.unique_path(url)
+        with open(filepath, "wb") as f:
+            f.write(resp.content)
+        self.downloaded += 1
+        print(f"  + {url} -> {filepath}")
+
+    def unique_path(self, url):
+        """Build a file name from the URL without overwriting other images."""
+        name = os.path.basename(unquote(urlparse(url).path)) or "image"
+        name = "".join(c if c.isalnum() or c in "._-" else "_" for c in name)
+        stem, ext = os.path.splitext(name)
+        candidate = os.path.join(self.path, name)
+        counter = 1
+        while os.path.exists(candidate):
+            candidate = os.path.join(self.path, f"{stem}_{counter}{ext}")
+            counter += 1
+        return candidate
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(
+        prog="spider",
+        description="Extract all the images from a website.")
+    parser.add_argument("-r", action="store_true",
+                        help="recursively download the images of the URL")
+    parser.add_argument("-l", type=int, metavar="N", default=None,
+                        help=f"maximum recursion depth (default {DEFAULT_DEPTH}), requires -r")
+    parser.add_argument("-p", metavar="PATH", default=DEFAULT_PATH,
+                        help=f"folder where the files are saved (default {DEFAULT_PATH})")
+    parser.add_argument("url", metavar="URL")
+    args = parser.parse_args()
+
+    if args.l is not None and not args.r:
+        parser.error("option -l requires -r")
+    if args.l is not None and args.l < 0:
+        parser.error("depth must be a non-negative integer")
+    if args.l is None:
+        args.l = DEFAULT_DEPTH
+    if "://" not in args.url:
+        args.url = "http://" + args.url
+    if urlparse(args.url).scheme not in ("http", "https") or not urlparse(args.url).netloc:
+        parser.error(f"invalid URL: {args.url}")
+    return args
+
+
+def main():
+    args = parse_args()
+    try:
+        Spider(args.url, args.r, args.l, args.p).run()
+    except KeyboardInterrupt:
+        print("\nInterrupted.", file=sys.stderr)
+        sys.exit(130)
+    except OSError as e:
+        print(f"spider: {e}", file=sys.stderr)
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,7 @@
+#!/bin/bash
+# Print the .onion address of the service (shared by the ft_onion container).
+if [ ! -s /shared/hostname ]; then
+    echo "onion: the address is not ready yet (is the ft_onion container running?)" >&2
+    exit 1
+fi
+cat /shared/hostname

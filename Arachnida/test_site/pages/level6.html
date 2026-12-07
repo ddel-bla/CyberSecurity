@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Arachnida - level 6</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="inner">
+    <a class="brand" href="../">Arachnida <span>test site</span></a>
+    <nav><a href="../">Back to the manual</a></nav>
+  </div>
+</header>
+
+<main>
+  <div class="hero">
+    <h1>Level 6</h1>
+    <p>Depth 6 from the index page. One level beyond the default depth. Its image is only downloaded with <code>-l 6</code> or more.</p>
+  </div>
+
+  <div class="depthmap">
+    <span class="node">index<small>depth 0</small></span><span class="arrow">→</span><span class="node">level 1<small>depth 1</small></span><span class="arrow">→</span><span class="node">level 2<small>depth 2</small></span><span class="arrow">→</span><span class="node">level 3<small>depth 3</small></span><span class="arrow">→</span><span class="node">level 4<small>depth 4</small></span><span class="arrow">→</span><span class="node">level 5<small>depth 5</small></span><span class="arrow">→</span><span class="node current">level 6<small>depth 6</small></span>
+  </div>
+
+  <section>
+    <h2>Images on this page</h2>
+    <div class="gallery">
+      <figure>
+        <img src="../images/level6.png" alt="level6.png">
+        <figcaption><b>level6.png</b><br>No metadata at all.<br><span class="tag no">not with the default depth</span></figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section>
+    <h2>Links on this page</h2>
+    <div class="table-wrap"><table>
+      <tr><th>Link</th><th>Expected behaviour</th></tr>
+      <tr><td><a href="level5.html">Level 5 (previous)</a></td><td>already visited: not crawled again</td></tr>
+    </table></div>
+  </section>
+
+  <nav class="pager">
+    <a href="level5.html"><small>Previous</small>← Level 5</a>
+    <span></span>
+  </nav>
+</main>
+
+<footer>Arachnida · Cybersecurity Piscine · local test site</footer>
+</body>
+</html>

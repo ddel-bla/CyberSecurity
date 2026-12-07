@@ -1,0 +1,390 @@
+#!/usr/bin/env python3
+"""scorpion - display file attributes, EXIF and other metadata of images.
+
+Usage: ./scorpion [-a] FILE1 [FILE2 ...]
+    -a, --anonymize   remove all metadata from the files (in place, lossless)
+"""
+
+import argparse
+import os
+import shutil
+import struct
+import sys
+import tempfile
+from datetime import datetime
+
+from PIL import Image, ExifTags, UnidentifiedImageError
+
+EXTENSIONS = (".jpg", ".jpeg", ".png", ".gif", ".bmp")
+
+# Sub-IFDs that hold most of the interesting EXIF data
+SUB_IFDS = {
+    0x8769: ("Exif", ExifTags.TAGS),
+    0x8825: ("GPS", ExifTags.GPSTAGS),
+    0xA005: ("Interop", ExifTags.TAGS),
+}
+
+
+def fmt_time(ts):
+    return datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def fmt_value(value, limit=120):
+    """Turn EXIF values (bytes, ratios, tuples) into readable text."""
+    if isinstance(value, bytes):
+        text = value.rstrip(b"\x00")
+        try:
+            decoded = text.decode("utf-8")
+            if decoded.isprintable():
+                value = decoded
+            else:
+                value = f"<{len(value)} bytes binary>"
+        except UnicodeDecodeError:
+            value = f"<{len(value)} bytes binary>"
+    elif isinstance(value, tuple):
+        value = "(" + ", ".join(fmt_value(v, limit) for v in value) + ")"
+    else:
+        value = str(value)
+    value = str(value)
+    return value if len(value) <= limit else value[:limit] + "..."
+
+
+def section(title):
+    print(f"\n  -- {title} --")
+
+
+def row(key, value):
+    print(f"  {key:<28} {value}")
+
+
+def file_info(path):
+    st = os.stat(path)
+    section("File")
+    row("Name", os.path.basename(path))
+    row("Path", os.path.abspath(path))
+    row("Size", f"{st.st_size} bytes")
+    # st_birthtime is the real creation time where available (macOS/BSD,
+    # Windows with Python 3.12+); on Windows st_ctime is also creation time.
+    created = getattr(st, "st_birthtime", None)
+    if created is not None:
+        row("Created", fmt_time(created))
+    elif os.name == "nt":
+        row("Created", fmt_time(st.st_ctime))
+    else:
+        row("Metadata changed", fmt_time(st.st_ctime))
+    row("Modified", fmt_time(st.st_mtime))
+    row("Accessed", fmt_time(st.st_atime))
+    row("Permissions", oct(st.st_mode & 0o777))
+
+
+def image_info(img):
+    section("Image")
+    row("Format", f"{img.format} ({img.format_description})")
+    row("Dimensions", f"{img.width} x {img.height} px")
+    row("Color mode", img.mode)
+    if getattr(img, "n_frames", 1) > 1:
+        row("Frames", img.n_frames)
+    # Format-specific metadata (PNG text chunks, GIF info, DPI, ...)
+    extra = {k: v for k, v in img.info.items() if k not in ("exif", "icc_profile")}
+    if "icc_profile" in img.info:
+        extra["icc_profile"] = f"<{len(img.info['icc_profile'])} bytes>"
+    if extra:
+        section("Format metadata")
+        for key, value in extra.items():
+            row(str(key), fmt_value(value))
+
+
+def exif_info(img):
+    exif = img.getexif()
+    if not exif:
+        section("EXIF")
+        print("  No EXIF data found.")
+        return
+
+    section("EXIF")
+    for tag_id, value in exif.items():
+        if tag_id in SUB_IFDS:
+            continue
+        row(ExifTags.TAGS.get(tag_id, f"Unknown 0x{tag_id:04X}"), fmt_value(value))
+
+    for ifd_id, (name, names) in SUB_IFDS.items():
+        if ifd_id not in exif:
+            continue
+        try:
+            ifd = exif.get_ifd(ifd_id)
+        except Exception:
+            continue
+        if not ifd:
+            continue
+        section(f"EXIF - {name}")
+        for tag_id, value in ifd.items():
+            row(names.get(tag_id, f"Unknown 0x{tag_id:04X}"), fmt_value(value))
+
+
+# ---------------------------------------------------------------------------
+# Anonymization: rebuild each file keeping only the data needed to display
+# the image. The pixel data is copied byte for byte (no re-encoding, no
+# quality loss); every block that carries metadata is dropped.
+# ---------------------------------------------------------------------------
+
+class FormatError(Exception):
+    pass
+
+
+def jpeg_marker_name(marker):
+    if marker == 0xFE:
+        return "COM (comment)"
+    if 0xE0 <= marker <= 0xEF:
+        return f"APP{marker - 0xE0}"
+    return f"0x{marker:02X}"
+
+
+def strip_jpeg(data):
+    """JPEG = list of segments: FF <marker> <2-byte length> <payload>.
+
+    Dropped: APP1 (EXIF, XMP), APP2 (ICC profile, FlashPix), APP3-APP13
+    (Photoshop/IPTC, maker data...), APP15 and COM (comments).
+    Kept: APP0 JFIF (only pixel density), APP14 "Adobe" (needed to decode
+    the colors of CMYK images) and every segment that describes the image.
+    """
+    if not data.startswith(b"\xFF\xD8"):
+        raise FormatError("not a valid JPEG file")
+    out = bytearray(b"\xFF\xD8")
+    removed = []
+    i = 2
+    while i < len(data):
+        if data[i] != 0xFF:
+            raise FormatError(f"corrupted JPEG (no marker at offset {i})")
+        while i < len(data) and data[i] == 0xFF:  # skip fill bytes
+            i += 1
+        if i >= len(data):
+            break
+        marker = data[i]
+        i += 1
+        if marker == 0xD9:  # EOI: end of image
+            out += b"\xFF\xD9"
+            break
+        if 0xD0 <= marker <= 0xD7 or marker == 0x01:  # markers without length
+            out += bytes((0xFF, marker))
+            continue
+        if i + 2 > len(data):
+            raise FormatError("truncated JPEG")
+        length = struct.unpack(">H", data[i:i + 2])[0]
+        segment = data[i:i + length]
+        payload = segment[2:]
+        if marker == 0xDA:  # SOS: compressed pixel data follows until the end
+            out += b"\xFF\xDA" + data[i:]
+            break
+        keep = True
+        if marker == 0xE0 and not payload.startswith(b"JFIF\x00"):
+            keep = False  # JFXX & co. (may embed a thumbnail)
+        elif 0xE1 <= marker <= 0xEF and not (marker == 0xEE and payload.startswith(b"Adobe")):
+            keep = False
+        elif marker == 0xFE:
+            keep = False
+        if keep:
+            out += bytes((0xFF, marker)) + segment
+        else:
+            label = jpeg_marker_name(marker)
+            if payload.startswith(b"http://ns.adobe.com/xap"):
+                ident = b"XMP"
+            else:
+                ident = payload[:16].split(b"\x00")[0]
+            if marker != 0xFE and ident and ident.isascii():
+                label += f" {ident.decode('ascii', 'replace')}"
+            removed.append(f"{label} ({length} bytes)")
+        i += length
+    return bytes(out), removed
+
+
+# Ancillary PNG chunks that only affect how the image is displayed.
+# Everything else that is not critical (tEXt, zTXt, iTXt, eXIf, tIME,
+# iCCP, pHYs, ...) is removed. acTL/fcTL/fdAT are needed for animated PNG.
+PNG_SAFE_CHUNKS = {b"tRNS", b"gAMA", b"cHRM", b"sRGB", b"sBIT", b"bKGD",
+                   b"acTL", b"fcTL", b"fdAT"}
+
+
+def strip_png(data):
+    """PNG = signature + chunks: <4-byte length> <4-byte type> <data> <CRC>.
+
+    A chunk type starting with an uppercase letter is critical (IHDR, PLTE,
+    IDAT, IEND) and always kept; lowercase ones are ancillary.
+    """
+    signature = b"\x89PNG\r\n\x1a\n"
+    if not data.startswith(signature):
+        raise FormatError("not a valid PNG file")
+    out = bytearray(signature)
+    removed = []
+    i = len(signature)
+    while i + 8 <= len(data):
+        length = struct.unpack(">I", data[i:i + 4])[0]
+        ctype = data[i + 4:i + 8]
+        end = i + 12 + length
+        if end > len(data):
+            raise FormatError("truncated PNG")
+        critical = ctype[:1].isupper()
+        if critical or ctype in PNG_SAFE_CHUNKS:
+            out += data[i:end]
+        else:
+            removed.append(f"{ctype.decode('ascii', 'replace')} ({length} bytes)")
+        i = end
+        if ctype == b"IEND":
+            break
+    return bytes(out), removed
+
+
+def gif_skip_subblocks(data, i):
+    """GIF data sub-blocks: <size> <bytes>... ending with a size of 0."""
+    while True:
+        if i >= len(data):
+            raise FormatError("truncated GIF")
+        size = data[i]
+        i += 1 + size
+        if size == 0:
+            return i
+
+
+def strip_gif(data):
+    """GIF = header + logical screen + blocks (extensions and images).
+
+    Dropped: comment extensions and application extensions (XMP, ...),
+    except NETSCAPE2.0/ANIMEXTS1.0 which only store the animation loop count.
+    """
+    if not data[:6] in (b"GIF87a", b"GIF89a"):
+        raise FormatError("not a valid GIF file")
+    flags = data[10]
+    i = 13
+    if flags & 0x80:  # global color table
+        i += 3 * (2 ** ((flags & 0x07) + 1))
+    out = bytearray(data[:i])
+    removed = []
+    while i < len(data):
+        block = data[i]
+        if block == 0x3B:  # trailer
+            out += b"\x3B"
+            break
+        if block == 0x2C:  # image descriptor (+ optional local color table)
+            start = i
+            lflags = data[i + 9]
+            i += 10
+            if lflags & 0x80:
+                i += 3 * (2 ** ((lflags & 0x07) + 1))
+            i += 1  # LZW minimum code size
+            i = gif_skip_subblocks(data, i)
+            out += data[start:i]
+        elif block == 0x21:  # extension
+            start = i
+            label = data[i + 1]
+            i = gif_skip_subblocks(data, i + 2)
+            if label == 0xFE:
+                removed.append(f"Comment extension ({i - start} bytes)")
+            elif label == 0xFF:
+                app_id = data[start + 3:start + 14]
+                if app_id in (b"NETSCAPE2.0", b"ANIMEXTS1.0"):
+                    out += data[start:i]
+                else:
+                    name = app_id.decode("ascii", "replace")
+                    removed.append(f"Application extension '{name}' ({i - start} bytes)")
+            else:  # graphic control (timing/transparency), plain text
+                out += data[start:i]
+        else:
+            raise FormatError(f"corrupted GIF (unknown block 0x{block:02X})")
+    return bytes(out), removed
+
+
+def strip_bmp(data):
+    """BMP has no EXIF or text fields. The only extra data it can carry is
+    an embedded ICC color profile (BITMAPV5HEADER), so re-save the pixels
+    with Pillow, which writes a plain header (lossless: BMP is uncompressed)."""
+    if not data.startswith(b"BM"):
+        raise FormatError("not a valid BMP file")
+    from io import BytesIO
+    with Image.open(BytesIO(data)) as img:
+        has_profile = "icc_profile" in img.info
+        buf = BytesIO()
+        img.save(buf, format="BMP")
+    removed = ["ICC color profile"] if has_profile else []
+    return buf.getvalue(), removed
+
+
+STRIPPERS = {
+    b"\xFF\xD8": strip_jpeg,
+    b"\x89P": strip_png,
+    b"GI": strip_gif,
+    b"BM": strip_bmp,
+}
+
+
+def anonymize(path):
+    """Remove the metadata of a file in place. The format is detected from
+    the file content, not from the extension."""
+    with open(path, "rb") as f:
+        data = f.read()
+    stripper = STRIPPERS.get(data[:2])
+    if stripper is None:
+        raise FormatError("unknown image format")
+    clean, removed = stripper(data)
+
+    section("Anonymize")
+    if not removed:
+        print("  No metadata found, file left unchanged.")
+        return
+    # Write to a temporary file first, so the original is never left
+    # half-written if something fails.
+    folder = os.path.dirname(os.path.abspath(path))
+    fd, tmp = tempfile.mkstemp(dir=folder, prefix=".scorpion_")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(clean)
+        shutil.copymode(path, tmp)
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
+    for item in removed:
+        row("Removed", item)
+    row("Size", f"{len(data)} -> {len(clean)} bytes")
+
+
+def scorpion(path, anonymize_file=False):
+    print("=" * 70)
+    print(f"  {path}")
+    print("=" * 70)
+    if not os.path.isfile(path):
+        print("  Error: file not found.\n")
+        return False
+    if not path.lower().endswith(EXTENSIONS):
+        print(f"  Error: unsupported extension (supported: {', '.join(EXTENSIONS)}).\n")
+        return False
+    try:
+        if anonymize_file:
+            anonymize(path)
+        else:
+            with Image.open(path) as img:
+                file_info(path)
+                image_info(img)
+                exif_info(img)
+    except (UnidentifiedImageError, FormatError, OSError) as e:
+        print(f"  Error: cannot process image: {e}\n")
+        return False
+    print()
+    return True
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        prog="scorpion",
+        description="Display the EXIF and other metadata of image files.")
+    parser.add_argument("-a", "--anonymize", action="store_true",
+                        help="remove all metadata from the files (overwrites them)")
+    parser.add_argument("files", nargs="+", metavar="FILE")
+    args = parser.parse_args()
+    ok = True
+    for path in args.files:
+        ok = scorpion(path, args.anonymize) and ok
+    sys.exit(0 if ok else 1)
+
+
+if __name__ == "__main__":
+    main()

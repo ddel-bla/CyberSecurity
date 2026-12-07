@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Arachnida - level 1</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="inner">
+    <a class="brand" href="../">Arachnida <span>test site</span></a>
+    <nav><a href="../">Back to the manual</a></nav>
+  </div>
+</header>
+
+<main>
+  <div class="hero">
+    <h1>Level 1</h1>
+    <p>Depth 1 from the index page. This page tests the tricky cases: a reused image, a file name already taken, a broken image and a link back to the start.</p>
+  </div>
+
+  <div class="depthmap">
+    <span class="node">index<small>depth 0</small></span><span class="arrow">→</span><span class="node current">level 1<small>depth 1</small></span><span class="arrow">→</span><span class="node">level 2<small>depth 2</small></span><span class="arrow">→</span><span class="node">level 3<small>depth 3</small></span><span class="arrow">→</span><span class="node">level 4<small>depth 4</small></span><span class="arrow">→</span><span class="node">level 5<small>depth 5</small></span><span class="arrow">→</span><span class="node">level 6<small>depth 6</small></span>
+  </div>
+
+  <section>
+    <h2>Images on this page</h2>
+    <div class="gallery">
+      <figure>
+        <img src="../images/level1.bmp" alt="level1.bmp">
+        <figcaption><b>level1.bmp</b><br>BMP image. BMP files cannot hold EXIF data.<br><span class="tag yes">downloaded</span></figcaption>
+      </figure>
+      <figure>
+        <img src="../images/other/photo.jpg" alt="other/photo.jpg">
+        <figcaption><b>other/photo.jpg</b><br>Same name as the depth 0 photo.jpg, but in another folder.<br><span class="tag yes">saved as photo_1.jpg</span></figcaption>
+      </figure>
+      <figure>
+        <img src="../images/camera.jpg" alt="camera.jpg (again)">
+        <figcaption><b>camera.jpg (again)</b><br>Already downloaded from the index page.<br><span class="tag skip">not downloaded again</span></figcaption>
+      </figure>
+      <figure>
+        <img src="../images/missing.jpg" alt="missing.jpg">
+        <figcaption><b>missing.jpg</b><br>This file does not exist: the server answers 404.<br><span class="tag skip">error shown, crawl goes on</span></figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section>
+    <h2>Links on this page</h2>
+    <div class="table-wrap"><table>
+      <tr><th>Link</th><th>Expected behaviour</th></tr>
+      <tr><td><a href="../">Home (previous)</a></td><td>already visited: not crawled again</td></tr>
+      <tr><td><a href="level2.html">Level 2 (next)</a></td><td>followed if the depth allows 2</td></tr>
+    </table></div>
+  </section>
+
+  <nav class="pager">
+    <a href="../"><small>Previous</small>← Home</a>
+    <a class="next" href="level2.html"><small>Next: depth 2</small>Level 2 →</a>
+  </nav>
+</main>
+
+<footer>Arachnida · Cybersecurity Piscine · local test site</footer>
+</body>
+</html>

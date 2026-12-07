@@ -1,0 +1,394 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ft_otp - user manual</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="inner">
+    <a class="brand" href="#top">ft_otp <span>manual</span></a>
+    <nav>
+      <a href="#usage">Usage</a>
+      <a href="#tests">Test cases</a>
+      <a href="#compare">Compare</a>
+      <a href="#how">How it works</a>
+      <a href="#checklist">Checklist</a>
+    </nav>
+  </div>
+</header>
+
+<main id="top">
+
+  <div class="hero">
+    <h1>ft_otp: user manual</h1>
+    <p>ft_otp stores a secret key encrypted and turns it into a 6-digit password that changes
+       every 30 seconds: the codes of an authenticator app, generated with TOTP (RFC 6238) on
+       top of HOTP (RFC 4226).</p>
+    <p class="hero-note">Run the commands below from the root of the repository. The test
+       files are in <code>manual/samples/</code>.</p>
+    <div class="badges">
+      <span class="badge">Cybersecurity Piscine</span>
+      <span class="badge">HOTP · RFC 4226</span>
+      <span class="badge">TOTP · RFC 6238</span>
+      <span class="badge">Works offline</span>
+    </div>
+  </div>
+
+  <!-- ================================================================== -->
+  <section id="usage">
+    <h2><span class="num">1</span> Usage</h2>
+    <p class="lead">Two steps: save the key once with <code>-g</code>, then ask for a password
+       with <code>-k</code> as often as needed.</p>
+
+    <div class="cmd"><pre><span class="p">$ </span>./ft_otp -g KEY       <span class="c"># save the key, encrypted, in ft_otp.key</span>
+<span class="p">$ </span>./ft_otp -k FILE      <span class="c"># print the password for the current time</span></pre></div>
+
+    <div class="table-wrap"><table>
+      <tr><th>Option</th><th>Argument</th><th>What it does</th></tr>
+      <tr><td><code>-g</code></td><td>A file containing the key, or the key itself</td><td>Checks that the key has at least 64 hexadecimal characters and saves it encrypted in <code>ft_otp.key</code>, in the current folder.</td></tr>
+      <tr><td><code>-k</code></td><td>The encrypted key file (<code>ft_otp.key</code>)</td><td>Decrypts the key and prints the 6-digit password for the current 30-second window.</td></tr>
+      <tr><td><code>-h</code></td><td></td><td>Show the help.</td></tr>
+    </table></div>
+
+    <h3>Example from the subject</h3>
+    <div class="cmd"><pre><span class="p">$ </span>echo -n "NEVER GONNA GIVE YOU UP" > key.txt
+<span class="p">$ </span>./ft_otp -g key.txt
+./ft_otp: error: key must be 64 hexadecimal characters.
+<span class="p">$ </span>openssl rand -hex 32 | tr -d '\n' > key.hex
+<span class="p">$ </span>cat key.hex | wc -c
+64
+<span class="p">$ </span>./ft_otp -g key.hex
+Key was successfully saved in ft_otp.key.
+<span class="p">$ </span>./ft_otp -k ft_otp.key
+836492
+<span class="p">$ </span>sleep 60
+<span class="p">$ </span>./ft_otp -k ft_otp.key
+123518</pre></div>
+    <p>The codes above are examples: yours depend on the key and the time. <code>openssl rand
+       -hex 32</code> gives 32 random bytes written as 64 hexadecimal characters;
+       <code>tr -d '\n'</code> removes the final newline so <code>wc -c</code> counts exactly 64
+       (ft_otp accepts the key with or without it).</p>
+  </section>
+
+  <!-- ================================================================== -->
+  <section id="tests">
+    <h2><span class="num">2</span> Test cases</h2>
+    <p class="lead">Every file used here is in <code>manual/samples/</code>. Run them in order:
+       the <code>-k</code> tests need the <code>ft_otp.key</code> created by the first valid
+       <code>-g</code>.</p>
+
+    <h3>Saving a key (<code>-g</code>)</h3>
+    <div class="table-wrap"><table>
+      <tr><th>Command</th><th>Input</th><th>Expected result</th></tr>
+      <tr><td><code>./ft_otp -g manual/samples/key.txt</code></td><td>Text, not hexadecimal (subject example)</td><td><span class="tag no">error</span> key must be 64 hexadecimal characters.</td></tr>
+      <tr><td><code>./ft_otp -g manual/samples/short.hex</code></td><td>62 hex characters</td><td><span class="tag no">error</span> too short</td></tr>
+      <tr><td><code>./ft_otp -g manual/samples/invalid.hex</code></td><td>64 characters, two are not hex</td><td><span class="tag no">error</span> not hexadecimal</td></tr>
+      <tr><td><code>./ft_otp -g manual/samples/odd.hex</code></td><td>65 hex characters</td><td><span class="tag no">error</span> odd length: half a byte cannot be stored</td></tr>
+      <tr><td><code>./ft_otp -g nofile.hex</code></td><td>No such file, and not a key either</td><td><span class="tag no">error</span> key must be 64 hexadecimal characters.</td></tr>
+      <tr><td><code>./ft_otp -g manual/samples/key.hex</code></td><td>Exactly 64 hex characters</td><td><span class="tag yes">saved</span> Key was successfully saved in ft_otp.key.</td></tr>
+      <tr><td><code>./ft_otp -g manual/samples/key_newline.hex</code></td><td>64 hex characters + newline</td><td><span class="tag yes">saved</span> the newline is ignored</td></tr>
+      <tr><td><code>./ft_otp -g manual/samples/long.hex</code></td><td>128 hex characters</td><td><span class="tag yes">saved</span> "at least 64"</td></tr>
+      <tr><td><code>./ft_otp -g $(cat manual/samples/key.hex)</code></td><td>The key itself as argument</td><td><span class="tag yes">saved</span></td></tr>
+    </table></div>
+    <div class="note warn"><strong>Note:</strong> each valid <code>-g</code> replaces
+       <code>ft_otp.key</code>. Run <code>./ft_otp -g manual/samples/key.hex</code> last, so the
+       comparisons in section 3 use that key.</div>
+
+    <h3>Checking the key is encrypted</h3>
+    <div class="cmd"><pre><span class="p">$ </span>cat manual/samples/key.hex; echo     <span class="c"># the key in clear</span>
+<span class="p">$ </span>cat ft_otp.key; echo                 <span class="c"># unreadable: gAAAAAB... (encrypted)</span>
+<span class="p">$ </span>ls -l ft_otp.key ~/.ft_otp/master.key   <span class="c"># -rw------- : only the owner can read them</span>
+<span class="p">$ </span>grep -c "$(cat manual/samples/key.hex)" ft_otp.key   <span class="c"># 0: the key does not appear</span></pre></div>
+
+    <h3>Generating a password (<code>-k</code>)</h3>
+    <div class="table-wrap"><table>
+      <tr><th>Command</th><th>Expected result</th></tr>
+      <tr><td><code>./ft_otp -k ft_otp.key</code></td><td><span class="tag yes">ok</span> 6 digits, for example <code>042817</code> (leading zeros are kept)</td></tr>
+      <tr><td><code>./ft_otp -k ft_otp.key; sleep 30; ./ft_otp -k ft_otp.key</code></td><td><span class="tag yes">ok</span> two different passwords</td></tr>
+      <tr><td><code>./ft_otp -k manual/samples/key.hex</code></td><td><span class="tag no">error</span> not a valid key file: a key in clear is refused</td></tr>
+      <tr><td><code>sed 's/./X/20' ft_otp.key &gt; bad.key &amp;&amp; ./ft_otp -k bad.key</code></td><td><span class="tag no">error</span> not a valid key file: one modified character is detected</td></tr>
+      <tr><td><code>./ft_otp -k missing.key</code></td><td><span class="tag no">error</span> cannot read 'missing.key': no such file or directory.</td></tr>
+    </table></div>
+
+    <h3>Wrong use of the options</h3>
+    <div class="cmd"><pre><span class="p">$ </span>./ft_otp                                  <span class="c"># error: one of the arguments -g -k is required</span>
+<span class="p">$ </span>./ft_otp -g manual/samples/key.hex -k ft_otp.key   <span class="c"># error: -k not allowed with -g</span>
+<span class="p">$ </span>./ft_otp -k                               <span class="c"># error: -k expects one argument</span></pre></div>
+  </section>
+
+  <!-- ================================================================== -->
+  <section id="compare">
+    <h2><span class="num">3</span> Compare with the reference</h2>
+    <p class="lead">The passwords must be the same as those of <code>oathtool</code>. A new
+       password starts every 30 seconds, at :00 and :30 of each minute: if the two commands
+       run on each side of that moment they differ, so run them again.</p>
+
+    <h3>With oathtool</h3>
+    <div class="cmd"><pre><span class="p">$ </span>./ft_otp -g manual/samples/key.hex
+<span class="p">$ </span>./ft_otp -k ft_otp.key ; oathtool --totp $(cat manual/samples/key.hex)</pre></div>
+    <p>Both lines must show the same 6 digits. With your own key, replace
+       <code>manual/samples/key.hex</code> by your file.</p>
+
+    <h3>Live in this page</h3>
+    <p>Load or paste the same hexadecimal key: the password below must match
+       <code>./ft_otp -k ft_otp.key</code>. Everything runs inside the browser; nothing is sent
+       anywhere.</p>
+
+    <div class="checker">
+      <div class="panel">
+        <h4>Hexadecimal key</h4>
+        <textarea class="key" id="key" spellcheck="false" placeholder="Paste a key of at least 64 hexadecimal characters"></textarea>
+        <div class="row-btns">
+          <label class="btn">Load a file…<input type="file" id="file"></label>
+          <button class="btn" type="button" id="random">Random key</button>
+          <button class="btn" type="button" id="copykey">Copy key</button>
+        </div>
+        <div class="status" id="status"></div>
+      </div>
+      <div class="panel">
+        <div class="otp-wrap">
+          <h4>Current password</h4>
+          <div class="otp empty" id="otp">------</div>
+          <div class="timer">
+            <div class="bar"><i id="tbar"></i></div>
+            <small id="tleft">waiting for a key</small>
+          </div>
+          <div class="neighbours" id="neigh"></div>
+        </div>
+      </div>
+    </div>
+    <div class="note info"><strong>Tip:</strong> "Load a file…" opens
+       <code>manual/samples/key.hex</code>, the same key used in the commands above.</div>
+  </section>
+
+  <!-- ================================================================== -->
+  <section id="how">
+    <h2><span class="num">4</span> How it works</h2>
+    <p class="lead">The steps below show, live, how the password above is computed from the
+       key. The values update with the key and the time.</p>
+
+    <h3>From key to password</h3>
+    <div class="steps">
+      <div class="step"><div>
+        <h4>Time → counter (TOTP, RFC 6238)</h4>
+        <p>Seconds since 1970-01-01 UTC, divided by 30, without decimals. Everyone with the same
+           clock gets the same counter, and it changes every 30 seconds.</p>
+        <div class="val" id="s1">-</div>
+      </div></div>
+      <div class="step"><div>
+        <h4>Counter → 8 bytes</h4>
+        <p>The counter written as 8 bytes, most significant first (big-endian).</p>
+        <div class="val" id="s2">-</div>
+      </div></div>
+      <div class="step"><div>
+        <h4>HMAC-SHA1(key, counter)</h4>
+        <p>A 20-byte signature that only someone with the key can compute. Its last 4 bits
+           (<span class="off">blue</span>) give an offset from 0 to 15.</p>
+        <div class="val" id="s3">-</div>
+      </div></div>
+      <div class="step"><div>
+        <h4>Dynamic truncation (HOTP, RFC 4226)</h4>
+        <p>Take the 4 bytes starting at that offset (<span class="hl">yellow</span>) and clear the
+           first bit, so the number is always positive.</p>
+        <div class="val" id="s4">-</div>
+      </div></div>
+      <div class="step"><div>
+        <h4>Keep 6 digits</h4>
+        <p>The remainder of dividing by 1,000,000, padded with zeros on the left.</p>
+        <div class="val" id="s5">-</div>
+      </div></div>
+    </div>
+
+    <h3>How the key is stored</h3>
+    <div class="grid">
+      <div class="card"><h4>Encrypted</h4><p><code>ft_otp.key</code> holds the key encrypted with Fernet (AES-128 + HMAC-SHA256, from the <code>cryptography</code> library).</p></div>
+      <div class="card"><h4>Master key apart</h4><p>The encryption key is created on the first <code>-g</code> in <code>~/.ft_otp/master.key</code>, outside the project, so <code>ft_otp.key</code> alone reveals nothing.</p></div>
+      <div class="card"><h4>Private files</h4><p>Both files are created with permissions <code>600</code>: only their owner can read them.</p></div>
+      <div class="card"><h4>Tamper-proof</h4><p>Fernet signs what it encrypts: a modified or foreign file is refused instead of giving a wrong password.</p></div>
+    </div>
+    <div class="note info"><strong>Start over:</strong> <code>rm ft_otp.key</code> removes the
+       saved key. <code>rm -r ~/.ft_otp</code> also removes the master key; any
+       <code>ft_otp.key</code> made with it can no longer be read.</div>
+  </section>
+
+  <!-- ================================================================== -->
+  <section id="checklist">
+    <h2><span class="num">5</span> Evaluation checklist</h2>
+    <p class="lead">Click to tick. Progress is kept in this browser while the page is open.</p>
+    <div class="progress"><div class="bar"><i id="bar"></i></div><span id="count">0 / 0</span></div>
+    <div class="table-wrap">
+      <ul class="checklist" id="checklist">
+        <li><label><input type="checkbox"><span>No TOTP library: HOTP/TOTP written by hand (only <code>hmac</code>/<code>hashlib</code> for HMAC-SHA1).</span></label></li>
+        <li><label><input type="checkbox"><span>The executable is named <code>ft_otp</code> and takes arguments.</span></label></li>
+        <li><label><input type="checkbox"><span><code>-g</code> refuses keys that are not at least 64 hexadecimal characters.</span></label></li>
+        <li><label><input type="checkbox"><span><code>-g</code> saves the key in <code>ft_otp.key</code>.</span></label></li>
+        <li><label><input type="checkbox"><span><code>ft_otp.key</code> is encrypted: the key cannot be read in it.</span></label></li>
+        <li><label><input type="checkbox"><span><code>-k</code> prints a password of exactly 6 digits.</span></label></li>
+        <li><label><input type="checkbox"><span>The password is the same as <code>oathtool --totp</code>.</span></label></li>
+        <li><label><input type="checkbox"><span>The password changes over time (after <code>sleep 60</code> it is different).</span></label></li>
+        <li><label><input type="checkbox"><span>Uses the HOTP algorithm (RFC 4226): see section 4.</span></label></li>
+        <li><label><input type="checkbox"><span>Errors are handled: missing file, key in clear, modified file, wrong options.</span></label></li>
+      </ul>
+    </div>
+  </section>
+
+</main>
+
+<footer>ft_otp · Cybersecurity Piscine · user manual</footer>
+
+<script>
+  // ---------- "Copy" buttons on command blocks ----------
+  document.querySelectorAll(".cmd").forEach(block => {
+    const btn = document.createElement("button");
+    btn.className = "copy";
+    btn.type = "button";
+    btn.textContent = "Copy";
+    btn.addEventListener("click", async () => {
+      const pre = block.querySelector("pre").cloneNode(true);
+      pre.querySelectorAll(".p, .c").forEach(el => el.remove());
+      // keep only command lines (they start with a prompt in the original)
+      const lines = block.querySelector("pre").innerHTML.split("\n");
+      const text = pre.textContent.split("\n")
+        .filter((l, i) => lines[i] && lines[i].includes('class="p"'))
+        .map(l => l.trimEnd()).join("\n");
+      try { await navigator.clipboard.writeText(text); btn.textContent = "Copied"; }
+      catch { btn.textContent = "Select manually"; }
+      btn.classList.add("done");
+      setTimeout(() => { btn.textContent = "Copy"; btn.classList.remove("done"); }, 1500);
+    });
+    block.appendChild(btn);
+  });
+
+  // ---------- live TOTP (same algorithm as ft_otp) ----------
+  const STEP = 30, DIGITS = 6;
+  const $ = id => document.getElementById(id);
+  const keyBox = $("key"), status = $("status");
+  let keyBytes = null, cryptoKey = null, lastCounter = null;
+
+  const toHex = bytes => [...bytes].map(b => b.toString(16).padStart(2, "0")).join("");
+
+  function validate(text) {
+    const k = text.trim();
+    if (!k) return [null, ""];
+    if (!/^[0-9a-fA-F]*$/.test(k)) return [null, "Not hexadecimal: only 0-9 and a-f are allowed."];
+    if (k.length < 64) return [null, `Too short: ${k.length} characters, at least 64 needed.`];
+    if (k.length % 2) return [null, `Odd length (${k.length}): each byte needs 2 hex characters.`];
+    return [k.toLowerCase(), `Valid key: ${k.length} hex characters (${k.length / 2} bytes).`];
+  }
+
+  async function setKey() {
+    const [hex, msg] = validate(keyBox.value);
+    status.textContent = msg;
+    status.className = "status " + (hex ? "ok" : (msg ? "bad" : ""));
+    lastCounter = null;
+    if (!hex) { keyBytes = cryptoKey = null; render(); return; }
+    if (!(window.crypto && crypto.subtle)) {
+      status.textContent = "This browser does not allow Web Crypto on this page.";
+      status.className = "status bad";
+      return;
+    }
+    keyBytes = new Uint8Array(hex.match(/../g).map(h => parseInt(h, 16)));
+    cryptoKey = await crypto.subtle.importKey("raw", keyBytes, { name: "HMAC", hash: "SHA-1" }, false, ["sign"]);
+    tick();
+  }
+
+  function counterBytes(counter) {
+    const buf = new ArrayBuffer(8), view = new DataView(buf);
+    view.setUint32(0, Math.floor(counter / 2 ** 32));
+    view.setUint32(4, counter >>> 0);
+    return new Uint8Array(buf);
+  }
+
+  async function hotp(counter) {
+    const msg = counterBytes(counter);
+    const mac = new Uint8Array(await crypto.subtle.sign("HMAC", cryptoKey, msg));
+    const offset = mac[19] & 0x0f;
+    const bin = ((mac[offset] << 24) | (mac[offset + 1] << 16) | (mac[offset + 2] << 8) | mac[offset + 3]) >>> 0;
+    const masked = bin & 0x7fffffff;
+    const code = String(masked % 10 ** DIGITS).padStart(DIGITS, "0");
+    return { msg, mac, offset, bin, masked, code };
+  }
+
+  function render(r, counter, now) {
+    if (!r) {
+      $("otp").textContent = "------"; $("otp").classList.add("empty");
+      $("tbar").style.width = "0"; $("tleft").textContent = "waiting for a key";
+      $("neigh").textContent = "";
+      ["s1", "s2", "s3", "s4", "s5"].forEach(id => $(id).textContent = "-");
+      return;
+    }
+    $("otp").textContent = r.code; $("otp").classList.remove("empty");
+    const t = Math.floor(now);
+    $("s1").textContent = `${t} s / ${STEP} = ${counter}`;
+    $("s2").textContent = toHex(r.msg).match(/../g).join(" ");
+    const macHex = toHex(r.mac).match(/../g);
+    $("s3").innerHTML = macHex.map((b, i) => {
+      if (i === 19) return `${b[0]}<span class="off">${b[1]}</span>`;
+      if (i >= r.offset && i < r.offset + 4) return `<span class="hl">${b}</span>`;
+      return b;
+    }).join(" ") + `<br>offset = 0x${macHex[19][1]} = ${r.offset}`;
+    const four = macHex.slice(r.offset, r.offset + 4).join("");
+    $("s4").textContent = `0x${four} & 0x7fffffff = ${r.masked}`;
+    $("s5").textContent = `${r.masked} mod 1000000 = ${r.masked % 1e6} → ${r.code}`;
+  }
+
+  async function tick() {
+    if (!cryptoKey) return;
+    const now = Date.now() / 1000;
+    const counter = Math.floor(now / STEP);
+    const left = STEP - (now % STEP);
+    $("tbar").style.width = `${100 * left / STEP}%`;
+    $("tbar").classList.toggle("low", left < 6);
+    $("tleft").textContent = `changes in ${Math.ceil(left)} s`;
+    if (counter !== lastCounter) {
+      lastCounter = counter;
+      const [prev, cur, next] = await Promise.all([hotp(counter - 1), hotp(counter), hotp(counter + 1)]);
+      render(cur, counter, now);
+      $("neigh").textContent = `previous ${prev.code} · next ${next.code}`;
+    } else {
+      $("s1").textContent = `${Math.floor(now)} s / ${STEP} = ${counter}`;
+    }
+  }
+  setInterval(tick, 250);
+
+  keyBox.addEventListener("input", setKey);
+  $("file").addEventListener("change", e => {
+    const f = e.target.files[0];
+    if (!f) return;
+    const reader = new FileReader();
+    reader.onload = () => { keyBox.value = reader.result.trim(); setKey(); };
+    reader.readAsText(f);
+    e.target.value = "";
+  });
+  $("random").addEventListener("click", () => {
+    keyBox.value = toHex(crypto.getRandomValues(new Uint8Array(32)));
+    setKey();
+  });
+  $("copykey").addEventListener("click", async e => {
+    const btn = e.currentTarget;
+    try { await navigator.clipboard.writeText(keyBox.value.trim()); btn.textContent = "Copied"; }
+    catch { btn.textContent = "Select manually"; }
+    setTimeout(() => { btn.textContent = "Copy key"; }, 1500);
+  });
+
+  // ---------- evaluation checklist ----------
+  const boxes = [...document.querySelectorAll("#checklist input")];
+  const KEY = "ft_otp-checklist";
+  let saved = [];
+  try { saved = JSON.parse(sessionStorage.getItem(KEY)) || []; } catch {}
+  boxes.forEach((b, i) => { b.checked = !!saved[i]; });
+  function update() {
+    const done = boxes.filter(b => b.checked).length;
+    $("count").textContent = `${done} / ${boxes.length}`;
+    $("bar").style.width = `${100 * done / boxes.length}%`;
+    try { sessionStorage.setItem(KEY, JSON.stringify(boxes.map(b => b.checked))); } catch {}
+  }
+  boxes.forEach(b => b.addEventListener("change", update));
+  update();
+</script>
+</body>
+</html>

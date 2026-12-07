@@ -1,0 +1,5 @@
+* text=auto eol=lf
+*.pdf binary
+binary/level1 binary
+binary/level2 binary
+binary/level3 binary

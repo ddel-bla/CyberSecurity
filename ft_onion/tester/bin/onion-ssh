@@ -1,0 +1,18 @@
+#!/bin/bash
+# SSH to the hidden service on port 4242, through Tor.
+#   onion-ssh [ssh options] [-- remote command]
+# Examples:
+#   onion-ssh                          interactive shell as "onion"
+#   onion-ssh -- whoami                run one command
+#   onion-ssh -l root                  try to log in as root (refused)
+# The Tor proxy, port, user and key come from /root/.ssh/config.
+set -e
+HOST=$(onion)
+opts=()
+cmd=()
+while [ $# -gt 0 ]; do
+    if [ "$1" = "--" ]; then shift; cmd=("$@"); break; fi
+    opts+=("$1"); shift
+done
+set -x
+exec ssh "${opts[@]}" "$HOST" "${cmd[@]}"

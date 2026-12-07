@@ -1,0 +1,58 @@
+# Reverse me
+
+Cybersecurity Piscine: reverse three crackmes, recover a password for each,
+re-implement them in C, and (bonus) patch them to accept any password.
+
+| File / folder | What it is |
+|---|---|
+| `level1/ level2/ level3/` | `password` + `source.c` for each binary (mandatory part) |
+| `binary/` | the three original binaries, as given on the intra |
+| `bonus/patch.sh` | patches copies of the binaries so they accept any key |
+| `bonus/PATCHES.md` | every patched byte explained |
+| `Dockerfile`, `docker-compose.yml`, `Makefile` | the evaluation environment |
+| `tester/` | the web manual and its server |
+
+## Why Docker
+
+- **Nothing to install on the evaluation machine.** The binaries are Linux
+  ELF (32- and 64-bit); the image carries `gdb`, `binutils`, `gcc-multilib`
+  and the rest, so they run and build without touching the host.
+- **One click to check everything.** The manual runs the real binaries, builds
+  each `source.c` and compares it against the original, and applies the bonus
+  patches, reporting PASS/FAIL.
+- **Reproducible and isolated.** `make clean && make up` rebuilds from scratch;
+  the only host port used is `127.0.0.1:8000`.
+
+## 1. Requirements
+
+- Docker with the `docker compose` plugin
+- Port 8000 free on `127.0.0.1`
+
+## 2. Start
+
+```sh
+make up
+```
+
+Without `make`: `docker compose up -d --build`. The first build downloads
+Debian packages and takes a couple of minutes.
+
+## 3. Open the manual
+
+Open <http://localhost:8000>. It lets you try passwords, run the checks,
+read the disassembly and verify the bonus patches.
+
+## 4. By hand (optional)
+
+```sh
+make shell                              # a shell inside the container
+cat level1/password | ./binary/level1   # try the submitted password
+make patch                              # write bonus/patched/*
+```
+
+## Stop
+
+```sh
+make down      # stop
+make clean     # remove the container and image
+```

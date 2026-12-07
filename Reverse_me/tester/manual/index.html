@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reverse me — manual</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<main>
+
+  <span class="eyebrow">Cybersecurity Piscine · reversing</span>
+  <h1>Reverse <span>me</span>.</h1>
+  <p class="lead">Three crackmes, three passwords, three C re-implementations, and
+     a patch that makes each one accept anything. This page runs the real binaries
+     inside the container so you can check everything without installing a thing.</p>
+
+  <h2><span class="n">1</span>The three binaries</h2>
+  <p class="sub">Each is a crackme: it asks for a key and prints <code>Good job.</code> or <code>Nope.</code></p>
+  <div class="grid">
+    <div class="card">
+      <div class="lvl">level1 · easy · i386</div>
+      <p>The key is stored in clear and compared with <code>strcmp</code>. No transformation.</p>
+    </div>
+    <div class="card">
+      <div class="lvl">level2 · medium · i386</div>
+      <p>Digits in groups of three become characters that must spell <code>delabere</code>, prefixed by <code>d</code>. Must start with <code>00</code>.</p>
+    </div>
+    <div class="card">
+      <div class="lvl">level3 · hard · x86-64</div>
+      <p>Same idea building <code>********</code>, prefixed by <code>*</code>, must start with <code>42</code>, then an obfuscating <code>switch</code> on the result.</p>
+    </div>
+  </div>
+
+  <h2><span class="n">2</span>Try a password</h2>
+  <p class="sub">Type a key and run it against the untouched binary in <code>binary/</code>. The buttons under each box load the password from the submission.</p>
+
+  <div class="card" id="runners"></div>
+
+  <h2><span class="n">3</span>Automatic checks</h2>
+  <p class="sub">Each button runs the real binaries and reports PASS/FAIL. “source.c” compiles the submitted C and compares its verdicts with the original on several inputs.</p>
+  <div id="checks"></div>
+
+  <h2><span class="n">4</span>See the code</h2>
+  <p class="sub">Disassembly of <code>main</code> straight from <code>objdump</code>, so you can follow the algorithm.</p>
+  <div class="row">
+    <button class="ghost" onclick="dis('level1')">level1 main</button>
+    <button class="ghost" onclick="dis('level2')">level2 main</button>
+    <button class="ghost" onclick="dis('level3')">level3 main</button>
+  </div>
+  <pre id="disout" class="out"></pre>
+
+  <h2><span class="n">5</span>By hand in the container</h2>
+  <p class="sub">A shell inside the container has gdb, objdump and gcc. From the host:</p>
+  <pre>docker compose exec rev bash        # or: docker exec -it reverse_me bash
+
+cat level1/password | ./binary/level1       # try the submitted password
+objdump -d -M intel binary/level2 | less     # read the disassembly
+gdb ./binary/level3                          # break on strcmp, inspect the key
+gcc -m32 -o /tmp/s1 level1/source.c          # build a source.c (level3: no -m32)
+sh bonus/patch.sh                            # write bonus/patched/*</pre>
+
+  <h2><span class="n">6</span>Bonus — the patch</h2>
+  <p class="sub">Each patched binary accepts any password. A few jump bytes are rewritten in a copy of the original; nothing is injected at run time and no library is preloaded (the subject forbids <code>LD_PRELOAD</code>). Full byte-by-byte explanation in <code>bonus/PATCHES.md</code>.</p>
+  <div id="patchchecks"></div>
+
+  <h2><span class="n">7</span>Files in the submission</h2>
+  <ul class="files">
+    <li><code>level1/ level2/ level3/</code> — each with <code>password</code> and <code>source.c</code> (the mandatory part)</li>
+    <li><code>bonus/patch.sh</code> — applies the patches to copies of the binaries</li>
+    <li><code>bonus/PATCHES.md</code> — every patched byte explained</li>
+    <li><code>binary/</code> — the three original binaries (as given on the intra)</li>
+    <li><code>Dockerfile · docker-compose.yml · Makefile</code> — the evaluation environment</li>
+    <li><code>tester/</code> — this manual and its server</li>
+    <li><code>README.md</code> — how to start</li>
+  </ul>
+
+  <footer>Reverse me · Cybersecurity Piscine · everything on this page runs locally in the container</footer>
+
+</main>
+
+<script>
+const LEVELS = [
+  {id: "level1", name: "level1 · easy"},
+  {id: "level2", name: "level2 · medium"},
+  {id: "level3", name: "level3 · hard"},
+];
+const CHECKS = [
+  {id: "password", label: "Submitted password works", desc: "binary/<level> + level/password prints Good job."},
+  {id: "wrong", label: "Wrong password rejected", desc: "a bad key prints Nope. and does not pass"},
+  {id: "source", label: "source.c matches the binary", desc: "compiles level/source.c and compares verdicts on several inputs"},
+];
+
+function badge(state, text) {
+  const cls = state === true ? "ok" : state === false ? "bad" : "wait";
+  return `<span class="badge ${cls}">${text}</span>`;
+}
+
+// --- section 2: interactive runners ---
+const runners = document.getElementById("runners");
+LEVELS.forEach(l => {
+  const box = document.createElement("div");
+  box.style.margin = "14px 0";
+  box.innerHTML = `
+    <div class="lvl">${l.name}</div>
+    <div class="row">
+      <input type="text" id="in_${l.id}" placeholder="enter a key…">
+      <button onclick="runLvl('${l.id}')">Run</button>
+      <button class="ghost" onclick="fillPw('${l.id}')">Use submitted password</button>
+    </div>
+    <pre class="out" id="runout_${l.id}"></pre>`;
+  runners.appendChild(box);
+});
+
+let INFO = {};
+fetch("/api/info").then(r => r.json()).then(d => { INFO = d; });
+
+function fillPw(id) {
+  if (INFO[id]) document.getElementById("in_" + id).value = INFO[id].password;
+}
+async function runLvl(id) {
+  const pw = document.getElementById("in_" + id).value;
+  const out = document.getElementById("runout_" + id);
+  out.className = "out show"; out.textContent = "running…";
+  const r = await fetch("/api/run", {
+    method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({level: id, password: pw})
+  });
+  const d = await r.json();
+  out.textContent = (d.ok ? "✅ Good job." : "❌ " + d.output.trim()) +
+    "\n\n" + d.output + "(exit " + d.code + ")";
+}
+
+// --- section 3: checks ---
+const checksDiv = document.getElementById("checks");
+LEVELS.forEach(l => {
+  CHECKS.forEach(c => {
+    const el = document.createElement("div");
+    el.className = "check";
+    el.innerHTML = `
+      <div class="top">
+        <div>
+          <div class="label">${l.name} — ${c.label}</div>
+          <div class="desc">${c.desc}</div>
+        </div>
+        <div class="row" style="margin:0">
+          <span id="b_${l.id}_${c.id}">${badge(null, "not run")}</span>
+          <button onclick="runCheck('${l.id}','${c.id}')">Run</button>
+        </div>
+      </div>
+      <pre class="out" id="o_${l.id}_${c.id}"></pre>`;
+    checksDiv.appendChild(el);
+  });
+});
+
+// --- section 6: patch checks ---
+const patchDiv = document.getElementById("patchchecks");
+LEVELS.forEach(l => {
+  const el = document.createElement("div");
+  el.className = "check";
+  el.innerHTML = `
+    <div class="top">
+      <div>
+        <div class="label">${l.name} — patched accepts any password</div>
+        <div class="desc">bonus/patched/${l.id} prints Good job. for empty, random and correct input</div>
+      </div>
+      <div class="row" style="margin:0">
+        <span id="b_${l.id}_patch">${badge(null, "not run")}</span>
+        <button onclick="runCheck('${l.id}','patch')">Run</button>
+      </div>
+    </div>
+    <pre class="out" id="o_${l.id}_patch"></pre>`;
+  patchDiv.appendChild(el);
+});
+
+async function runCheck(level, check) {
+  const b = document.getElementById("b_" + level + "_" + check);
+  const o = document.getElementById("o_" + level + "_" + check);
+  b.innerHTML = badge(null, "running…");
+  const r = await fetch("/api/check/" + level + "/" + check);
+  const d = await r.json();
+  b.innerHTML = badge(d.ok, d.ok ? "PASS" : "FAIL");
+  o.className = "out show"; o.textContent = d.detail || "";
+}
+
+async function dis(level) {
+  const out = document.getElementById("disout");
+  out.className = "out show"; out.textContent = "loading…";
+  const r = await fetch("/api/disasm/" + level + "?func=main");
+  const d = await r.json();
+  out.textContent = d.disasm;
+}
+</script>
+</body>
+</html>

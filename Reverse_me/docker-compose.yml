@@ -1,0 +1,8 @@
+services:
+  rev:
+    build: .
+    image: reverse_me
+    container_name: reverse_me
+    ports:
+      - "127.0.0.1:8000:8000"
+    restart: unless-stopped

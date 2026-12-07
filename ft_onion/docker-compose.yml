@@ -1,0 +1,42 @@
+# ft_onion
+#   onion   the hidden service (Nginx + SSH + Tor). NO published ports.
+#   tester  the evaluator's tools (Tor client, gateway, manual, curl, ssh).
+#
+# The two containers are on different networks: they cannot talk to each
+# other directly. The only path between them is the Tor network.
+
+services:
+  onion:
+    build: .
+    image: ft_onion
+    container_name: ft_onion
+    hostname: ft_onion
+    restart: unless-stopped
+    networks: [onion_net]
+    volumes:
+      - onion_data:/var/lib/ft_onion     # .onion keys + SSH host key (same address after a restart)
+      - shared:/shared                    # .onion address + evaluator key, for the tester
+
+  tester:
+    build: ./tester
+    image: ft_onion_tester
+    container_name: ft_onion_tester
+    hostname: tester
+    restart: unless-stopped
+    depends_on: [onion]
+    networks: [tester_net]
+    volumes:
+      - shared:/shared:ro
+    ports:
+      # Only on 127.0.0.1: reachable from this machine, not from the network
+      - "127.0.0.1:8080:8080"   # manual and live checks
+      - "127.0.0.1:8081:8081"   # gateway to the .onion site
+      - "127.0.0.1:9050:9050"   # Tor SOCKS proxy, for a browser
+
+networks:
+  onion_net:
+  tester_net:
+
+volumes:
+  onion_data:
+  shared:

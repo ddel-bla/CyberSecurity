@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>ft_onion - hidden in plain sight</title>
+<style>
+  :root {
+    --bg: #0f0b16;
+    --surface: #1a1424;
+    --border: #2e2540;
+    --text: #ece6f5;
+    --muted: #a397b8;
+    --accent: #b57bff;
+    --accent-2: #7ee0c3;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background:
+      radial-gradient(1200px 600px at 80% -10%, #2a1846 0%, transparent 60%),
+      radial-gradient(900px 500px at -10% 110%, #11303a 0%, transparent 60%),
+      var(--bg);
+    color: var(--text);
+    font: 17px/1.65 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    min-height: 100vh;
+  }
+  main { max-width: 920px; margin: 0 auto; padding: 72px 24px 64px; }
+  .eyebrow {
+    display: inline-flex; align-items: center; gap: 10px;
+    font: 600 13px/1 ui-monospace, Consolas, monospace;
+    letter-spacing: .08em; text-transform: uppercase;
+    color: var(--accent-2);
+    border: 1px solid #7ee0c344; background: #7ee0c312;
+    padding: 7px 12px; border-radius: 999px;
+  }
+  .eyebrow::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--accent-2); box-shadow: 0 0 12px var(--accent-2); }
+  h1 { font-size: clamp(38px, 7vw, 64px); line-height: 1.05; letter-spacing: -0.03em; margin: 22px 0 18px; }
+  h1 span { color: var(--accent); }
+  .lead { font-size: 20px; color: var(--muted); max-width: 680px; margin: 0; }
+  h2 { font-size: 24px; letter-spacing: -0.01em; margin: 64px 0 8px; }
+  .sub { color: var(--muted); margin: 0 0 24px; }
+
+  /* the path of the request */
+  .path { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 0; align-items: center; margin: 28px 0 8px; }
+  .hop { text-align: center; }
+  .dot {
+    width: 54px; height: 54px; margin: 0 auto 10px; border-radius: 50%;
+    display: grid; place-items: center; font-size: 22px;
+    background: var(--surface); border: 1px solid var(--border);
+  }
+  .hop.end .dot { border-color: var(--accent); box-shadow: 0 0 0 4px #b57bff22; }
+  .hop.rdv .dot { border-color: var(--accent-2); box-shadow: 0 0 0 4px #7ee0c322; }
+  .hop b { display: block; font-size: 14px; }
+  .hop small { color: var(--muted); font-size: 12.5px; line-height: 1.3; display: block; }
+  .wire { height: 2px; background: repeating-linear-gradient(90deg, var(--accent) 0 8px, transparent 8px 14px); opacity: .7; margin-bottom: 44px; }
+  @media (max-width: 720px) {
+    .path { grid-template-columns: 1fr; gap: 6px; }
+    .wire { width: 2px; height: 20px; margin: 0 auto; background: repeating-linear-gradient(180deg, var(--accent) 0 6px, transparent 6px 10px); }
+  }
+
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 16px; }
+  .card { background: #1a1424cc; border: 1px solid var(--border); border-radius: 14px; padding: 20px 22px; }
+  .card h3 { margin: 0 0 8px; font-size: 17px; }
+  .card p { margin: 0; color: var(--muted); font-size: 15.5px; }
+  code {
+    font: 0.9em ui-monospace, SFMono-Regular, Consolas, monospace;
+    background: #b57bff1f; color: #dcc4ff; padding: 1px 6px; border-radius: 5px;
+  }
+  .address {
+    margin-top: 16px; padding: 16px 18px; border-radius: 12px;
+    background: var(--surface); border: 1px solid var(--border);
+    font: 14px/1.6 ui-monospace, Consolas, monospace; color: var(--muted); word-break: break-all;
+  }
+  .address b { color: var(--accent); font-weight: 600; }
+  .address i { color: var(--accent-2); font-style: normal; }
+  footer { margin-top: 72px; padding-top: 22px; border-top: 1px solid var(--border); color: var(--muted); font-size: 14px; display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: space-between; }
+</style>
+</head>
+<body>
+<main>
+
+  <span class="eyebrow">Tor hidden service · online</span>
+  <h1>Hidden in <span>plain sight</span>.</h1>
+  <p class="lead">You are reading a page that has no public IP address. It lives behind the
+     Tor network, and neither of us knows where the other one is.</p>
+
+  <h2>How your request got here</h2>
+  <p class="sub">Six Tor relays stand between your browser and this server. Each one only
+     knows the previous and the next hop.</p>
+
+  <div class="path" aria-label="Path of the request">
+    <div class="hop"><div class="dot">💻</div><b>You</b><small>Tor client</small></div>
+    <div class="wire"></div>
+    <div class="hop"><div class="dot">🧅</div><b>3 relays</b><small>your circuit</small></div>
+    <div class="wire"></div>
+    <div class="hop rdv"><div class="dot">🤝</div><b>Rendezvous</b><small>where both circuits meet</small></div>
+    <div class="wire"></div>
+    <div class="hop end"><div class="dot">🗄️</div><b>This server</b><small>3 relays of its own</small></div>
+  </div>
+
+  <h2>What makes it work</h2>
+  <p class="sub">The whole service is three programs talking only to <code>127.0.0.1</code>.</p>
+  <div class="cards">
+    <div class="card"><h3>The address is a key</h3><p>A v3 <code>.onion</code> name is the service's public key (56 characters). Nobody can impersonate it without the matching private key.</p></div>
+    <div class="card"><h3>No open ports</h3><p>Tor connects <em>out</em> to the network. Nginx and SSH only listen on <code>127.0.0.1</code>; there is nothing to scan from the Internet.</p></div>
+    <div class="card"><h3>End-to-end encrypted</h3><p>Traffic is encrypted all the way to the service, even over plain HTTP. No exit relay ever sees it.</p></div>
+    <div class="card"><h3>Anonymous both ways</h3><p>The server never learns your IP, and you never learn its location. Every visitor appears as <code>127.0.0.1</code> in its logs.</p></div>
+  </div>
+
+  <h2>Anatomy of an onion address</h2>
+  <p class="sub">The 56 characters are 35 bytes written in base32 (5 bits per character).</p>
+  <div class="address"><b>public key</b> 32 bytes &nbsp;+&nbsp; <i>checksum</i> 2 bytes &nbsp;+&nbsp; <i>version</i> 1 byte (3) &nbsp;→&nbsp; base32 &nbsp;→&nbsp; 56 characters + <b>.onion</b></div>
+
+  <footer>
+    <span>ft_onion · Cybersecurity Piscine</span>
+    <span>Static page served by Nginx · no JavaScript, no trackers, no external resources</span>
+  </footer>
+
+</main>
+</body>
+</html>

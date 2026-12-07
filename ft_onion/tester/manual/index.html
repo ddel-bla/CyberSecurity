@@ -1,0 +1,339 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ft_onion - user manual &amp; tester</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="inner">
+    <a class="brand" href="#top">ft_onion <span>tester</span></a>
+    <nav>
+      <a href="#open">Open the site</a>
+      <a href="#checks">Live checks</a>
+      <a href="#terminal">Terminal</a>
+      <a href="#ports">No open ports</a>
+      <a href="#files">Files</a>
+      <a href="#ssh">SSH hardening</a>
+      <a href="#checklist">Checklist</a>
+    </nav>
+  </div>
+</header>
+
+<main id="top">
+
+  <div class="hero">
+    <h1>ft_onion: user manual</h1>
+    <p>A static page served by Nginx as a Tor hidden service, with SSH on port 4242. This page
+       is served by the <b>tester</b> container, which has its own Tor client: everything it
+       checks really goes through the Tor network.</p>
+    <div class="status-grid">
+      <div class="stat"><small>Tester's Tor client</small><b><i class="light" id="l-tor"></i><span id="s-tor">…</span></b></div>
+      <div class="stat"><small>Hidden service</small><b><i class="light" id="l-onion"></i><span id="s-onion">…</span></b></div>
+      <div class="stat"><small>Evaluator SSH key</small><b><i class="light" id="l-key"></i><span id="s-key">…</span></b></div>
+    </div>
+    <div class="onion-addr"><div>Address: <span id="addr">waiting for the hidden service…</span></div>
+      <button class="btn" type="button" id="copy-addr" disabled>Copy</button></div>
+    <p class="hero-note">Right after <code>make up</code> both Tor processes need about a minute
+       to connect. This panel updates by itself.</p>
+  </div>
+
+  <div class="diagram"><span class="m">this machine                                   Tor network                      ft_onion container</span>
+<span class="m">────────────                                   ───────────                      ──────────────────</span>
+browser ── localhost:8081 ─┐
+browser ── SOCKS :9050 ────┤  <span class="a">tester</span>                                                   <span class="a">tor</span> ──► nginx  127.0.0.1:80
+manual  ── localhost:8080 ─┘  (Tor client) ══ 3 relays ══ rendezvous ══ 3 relays ══     └─► sshd   127.0.0.1:4242
+                               curl, ssh
+
+<span class="m">The containers are on different Docker networks and ft_onion publishes no port: Tor is the only way in.</span></div>
+
+  <!-- ================================================================== -->
+  <section id="open">
+    <h2><span class="num">1</span> Open the site</h2>
+    <p class="lead">Any browser can open a <code>.onion</code> site as long as its traffic goes
+       through a Tor client. Tor Browser is only one option; here the tester container is the
+       Tor client, so nothing has to be installed.</p>
+
+    <div class="grid">
+      <div class="card"><h4>A. Gateway (no setup)</h4><p>Open <a href="http://localhost:8081/" id="gw" target="_blank" rel="noopener">http://localhost:8081</a>. The tester forwards each request through Tor to the hidden service and returns the page.</p></div>
+      <div class="card"><h4>B. The real .onion address</h4><p>Point Firefox to the tester's Tor proxy (below), then open <a href="#" id="onionlink" target="_blank" rel="noopener">the .onion address</a>.</p></div>
+      <div class="card"><h4>C. Terminal</h4><p><code>docker exec ft_onion_tester onion-curl</code> prints the page received through Tor (section 3).</p></div>
+    </div>
+
+    <h3>B. Using the real .onion address in your browser</h3>
+    <div class="table-wrap"><table>
+      <tr><th>Browser</th><th>How</th></tr>
+      <tr><td>Firefox <span class="tag yes">tested</span></td><td>Settings → Network Settings → <i>Manual proxy configuration</i>: SOCKS Host <code>127.0.0.1</code>, Port <code>9050</code>, <code>SOCKS v5</code>, and tick <b>Proxy DNS when using SOCKS v5</b>. Then open the <code>.onion</code> address. Set it back to "No proxy" after the evaluation.</td></tr>
+      <tr><td>Tor Browser</td><td>If it is already installed, just paste the address: it has its own Tor client.</td></tr>
+      <tr><td>Chrome / Edge <span class="tag no">blocked</span></td><td>They refuse <code>.onion</code> addresses even through a SOCKS proxy (<code>ERR_BLOCKED_BY_CLIENT</code>). Use the gateway (A) instead.</td></tr>
+    </table></div>
+    <div class="note info"><strong>Why the DNS option matters:</strong> a <code>.onion</code>
+       name does not exist in the normal DNS. With SOCKS v5 + remote DNS, the browser sends the
+       name to Tor, which is the only one able to find the service.</div>
+  </section>
+
+  <!-- ================================================================== -->
+  <section id="checks">
+    <h2><span class="num">2</span> Live checks</h2>
+    <p class="lead">Each check runs a real command in the tester container, through Tor, and
+       compares it with the expected result. Click on a row to see the command and its output.</p>
+
+    <h3>Web server (HTTP, port 80)</h3>
+    <div class="row-btns"><button class="btn primary" type="button" data-runall="http">Run all HTTP checks</button></div>
+    <div class="checks" id="g-http">
+      <div class="check" data-id="http_page"><div class="check-head"><span class="res">not run</span><div class="what"><b>The page is served through Tor</b><small>Expected: HTTP 200, the page is returned, Nginx version hidden</small></div><button class="btn" type="button">Run</button></div><pre hidden></pre></div>
+      <div class="check" data-id="http_404"><div class="check-head"><span class="res">not run</span><div class="what"><b>Only index.html exists</b><small>Expected: HTTP 404 for /secret.html</small></div><button class="btn" type="button">Run</button></div><pre hidden></pre></div>
+      <div class="check" data-id="http_post"><div class="check-head"><span class="res">not run</span><div class="what"><b>Static page: no POST</b><small>Expected: HTTP 405, only GET and HEAD are allowed</small></div><button class="btn" type="button">Run</button></div><pre hidden></pre></div>
+      <div class="check" data-id="http_direct"><div class="check-head"><span class="res">not run</span><div class="what"><b>No way in without Tor</b><small>Expected: a direct connection to the ft_onion container fails</small></div><button class="btn" type="button">Run</button></div><pre hidden></pre></div>
+    </div>
+
+    <h3>SSH (port 4242)</h3>
+    <div class="row-btns"><button class="btn primary" type="button" data-runall="ssh">Run all SSH checks</button></div>
+    <div class="checks" id="g-ssh">
+      <div class="check" data-id="ssh_login"><div class="check-head"><span class="res">not run</span><div class="what"><b>Login with the key</b><small>Expected: logged in as onion, no password asked</small></div><button class="btn" type="button">Run</button></div><pre hidden></pre></div>
+      <div class="check" data-id="ssh_algos"><div class="check-head"><span class="res">not run</span><div class="what"><b>Negotiated algorithms</b><small>Expected: modern key exchange, ed25519 host key, chacha20/AES-GCM, public key login</small></div><button class="btn" type="button">Run</button></div><pre hidden></pre></div>
+      <div class="check" data-id="ssh_password"><div class="check-head"><span class="res">not run</span><div class="what"><b>Password login</b><small>Expected: refused, Permission denied (publickey)</small></div><button class="btn" type="button">Run</button></div><pre hidden></pre></div>
+      <div class="check" data-id="ssh_root"><div class="check-head"><span class="res">not run</span><div class="what"><b>Root login</b><small>Expected: refused, even with the right key</small></div><button class="btn" type="button">Run</button></div><pre hidden></pre></div>
+      <div class="check" data-id="ssh_forward"><div class="check-head"><span class="res">not run</span><div class="what"><b>Port forwarding (tunnels)</b><small>Expected: refused, remote port forwarding failed</small></div><button class="btn" type="button">Run</button></div><pre hidden></pre></div>
+      <div class="check" data-id="ssh_cipher"><div class="check-head"><span class="res">not run</span><div class="what"><b>Weak cipher (aes128-cbc)</b><small>Expected: refused, no matching cipher</small></div><button class="btn" type="button">Run</button></div><pre hidden></pre></div>
+      <div class="check" data-id="ssh_kex"><div class="check-head"><span class="res">not run</span><div class="what"><b>Old key exchange (diffie-hellman-group14)</b><small>Expected: refused, no matching key exchange method</small></div><button class="btn" type="button">Run</button></div><pre hidden></pre></div>
+    </div>
+    <div class="note warn"><strong>Note:</strong> the first check after a start can take up to a
+       minute while Tor builds the circuits to the hidden service. The next ones take a few
+       seconds.</div>
+  </section>
+
+  <!-- ================================================================== -->
+  <section id="terminal">
+    <h2><span class="num">3</span> From the terminal</h2>
+    <p class="lead">The same checks by hand. Run them from the repository folder; the
+       <code>docker exec</code> commands work from anywhere.</p>
+
+    <h3>Shortcuts</h3>
+    <div class="cmd"><pre><span class="p">$ </span>make onion          <span class="c"># print the .onion address</span>
+<span class="p">$ </span>make ssh            <span class="c"># interactive SSH session on the hidden service</span>
+<span class="p">$ </span>make status         <span class="c"># containers, published ports, listening sockets</span>
+<span class="p">$ </span>make logs           <span class="c"># Nginx, SSH and Tor logs</span></pre></div>
+
+    <h3>HTTP</h3>
+    <div class="cmd"><pre><span class="p">$ </span>docker exec ft_onion_tester onion-curl -I               <span class="c"># headers: 200 OK, Server: nginx</span>
+<span class="p">$ </span>docker exec ft_onion_tester onion-curl                  <span class="c"># the whole page</span>
+<span class="p">$ </span>docker exec ft_onion_tester onion-curl -I /secret.html  <span class="c"># 404 Not Found</span></pre></div>
+    <p><code>onion-curl</code> prints the full command it runs. Without the helper it is:</p>
+    <div class="cmd"><pre><span class="p">$ </span>docker exec ft_onion_tester sh -c 'curl --socks5-hostname 127.0.0.1:9050 http://$(onion)/'</pre></div>
+
+    <h3>SSH</h3>
+    <div class="cmd"><pre><span class="p">$ </span>docker exec -it ft_onion_tester onion-ssh                     <span class="c"># shell as onion (exit to leave)</span>
+<span class="p">$ </span>docker exec ft_onion_tester onion-ssh -- whoami               <span class="c"># onion</span>
+<span class="p">$ </span>docker exec ft_onion_tester onion-ssh -l root -- true         <span class="c"># Permission denied</span>
+<span class="p">$ </span>docker exec ft_onion_tester onion-ssh -o PubkeyAuthentication=no -o BatchMode=yes -- true   <span class="c"># Permission denied (publickey)</span>
+<span class="p">$ </span>docker exec ft_onion_tester onion-ssh -v -o BatchMode=yes -- true   <span class="c"># see the negotiated algorithms</span></pre></div>
+    <p>The SSH settings for <code>*.onion</code> hosts are in the tester's
+       <code>/root/.ssh/config</code>: port 4242, user <code>onion</code>, the evaluator key, and
+       <code>ProxyCommand nc -X 5 -x 127.0.0.1:9050 %h %p</code>, because ssh cannot speak SOCKS
+       by itself and netcat opens the connection through Tor.</p>
+    <div class="cmd"><pre><span class="p">$ </span>docker exec ft_onion_tester cat /root/.ssh/config</pre></div>
+  </section>
+
+  <!-- ================================================================== -->
+  <section id="ports">
+    <h2><span class="num">4</span> No open ports, no firewall rules</h2>
+    <p class="lead">The hidden service never listens on the network. Tor connects <i>out</i>
+       to the Tor network and the visitors arrive through those outgoing connections.</p>
+    <div class="cmd"><pre><span class="p">$ </span>docker port ft_onion                                  <span class="c"># nothing: no published port</span>
+<span class="p">$ </span>docker inspect -f '{{.HostConfig.PortBindings}}' ft_onion   <span class="c"># map[]</span>
+<span class="p">$ </span>docker exec ft_onion ss -tln                          <span class="c"># 127.0.0.1:80, 127.0.0.1:4242 (+ Docker's DNS on 127.0.0.11)</span>
+<span class="p">$ </span>docker inspect -f '{{json .NetworkSettings.Networks}}' ft_onion ft_onion_tester   <span class="c"># two different networks</span></pre></div>
+    <div class="table-wrap"><table>
+      <tr><th>Requirement</th><th>How it is met</th></tr>
+      <tr><td>No open ports</td><td>No <code>ports:</code> for the <code>onion</code> service in <code>docker-compose.yml</code> and no <code>EXPOSE</code> in its Dockerfile. Nginx and sshd listen on <code>127.0.0.1</code> only; Tor has <code>SocksPort 0</code> and no other listener.</td></tr>
+      <tr><td>No firewall rules</td><td>The project never runs <code>iptables</code>, <code>nft</code> or <code>ufw</code> (they are not even installed in the image). Docker only adds its own rules for the tester's ports, bound to <code>127.0.0.1</code>.</td></tr>
+      <tr><td>HTTP on port 80</td><td><code>HiddenServicePort 80 127.0.0.1:80</code> in <code>torrc</code>.</td></tr>
+      <tr><td>SSH on port 4242</td><td><code>HiddenServicePort 4242 127.0.0.1:4242</code> in <code>torrc</code> and <code>Port 4242</code> in <code>sshd_config</code>.</td></tr>
+    </table></div>
+    <div class="note info"><strong>About <code>127.0.0.11</code>:</strong> <code>ss</code> also
+       shows a socket on <code>127.0.0.11</code> with a random port. It is not part of the project:
+       it is the DNS resolver Docker adds to every container. It is a loopback address too, so
+       nothing outside the container can reach it.</div>
+    <div class="note info"><strong>About the tester's ports:</strong> 8080, 8081 and 9050 belong
+       to the evaluation tool, not to the service, and are bound to <code>127.0.0.1</code>: they
+       cannot be reached from another machine.</div>
+  </section>
+
+  <!-- ================================================================== -->
+  <section id="files">
+    <h2><span class="num">5</span> Files of the repository</h2>
+    <div class="table-wrap"><table>
+      <tr><th>File</th><th>Role</th></tr>
+      <tr><td><code>index.html</code></td><td>The static page: a single file, no JavaScript, no external resources (nothing that could leak the visitor outside Tor).</td></tr>
+      <tr><td><code>nginx.conf</code></td><td>Web server on <code>127.0.0.1:80</code>, version hidden, security headers, only GET/HEAD, hidden files denied.</td></tr>
+      <tr><td><code>torrc</code></td><td>Publishes the hidden service: <code>.onion</code> ports 80 and 4242 forwarded to <code>127.0.0.1</code>. No SOCKS port, not a relay.</td></tr>
+      <tr><td><code>sshd_config</code></td><td>SSH on <code>127.0.0.1:4242</code>, hardened (section 6).</td></tr>
+      <tr><td><code>Dockerfile</code>, <code>entrypoint.sh</code></td><td>Image of the service: Debian + nginx + tor + openssh. Starts the three programs and stops the container if one of them stops.</td></tr>
+      <tr><td><code>docker-compose.yml</code>, <code>Makefile</code></td><td>Builds and starts the service and the tester, with separate networks and persistent volumes.</td></tr>
+      <tr><td><code>tester/</code></td><td>This tool: Tor client, gateway, manual, curl and ssh configured for Tor.</td></tr>
+    </table></div>
+    <div class="table-wrap"><table>
+      <tr><th>Volume</th><th>Content</th></tr>
+      <tr><td><code>onion_data</code></td><td>Keys of the hidden service and the SSH host key: the <code>.onion</code> address stays the same after <code>make down</code> / <code>make up</code>. <code>make clean</code> deletes it (new address).</td></tr>
+      <tr><td><code>shared</code></td><td>The <code>.onion</code> address and the evaluator key pair, read-only for the tester. Only used to configure the tools: the traffic always goes through Tor.</td></tr>
+    </table></div>
+  </section>
+
+  <!-- ================================================================== -->
+  <section id="ssh">
+    <h2><span class="num">6</span> SSH hardening (bonus)</h2>
+    <p class="lead">Every setting is in <code>sshd_config</code>. The last column says how to
+       check it.</p>
+    <div class="table-wrap"><table>
+      <tr><th>Measure</th><th>Setting</th><th>Check</th></tr>
+      <tr><td>Only reachable through Tor</td><td><code>ListenAddress 127.0.0.1</code></td><td><code>docker exec ft_onion ss -tln</code></td></tr>
+      <tr><td>Public key only</td><td><code>AuthenticationMethods publickey</code>, <code>PasswordAuthentication no</code>, <code>KbdInteractiveAuthentication no</code></td><td>Live check "Password login"</td></tr>
+      <tr><td>No password exists at all</td><td>The account password is <code>*</code> (Dockerfile)</td><td><code>docker exec ft_onion grep onion /etc/shadow</code></td></tr>
+      <tr><td>One allowed user, never root</td><td><code>AllowUsers onion</code>, <code>PermitRootLogin no</code></td><td>Live check "Root login"</td></tr>
+      <tr><td>Modern cryptography only</td><td><code>KexAlgorithms</code>, <code>Ciphers</code>, <code>MACs</code>, <code>HostKeyAlgorithms ssh-ed25519</code></td><td>Live checks "Weak cipher", "Old key exchange", "Negotiated algorithms"</td></tr>
+      <tr><td>No tunnels through the server</td><td><code>DisableForwarding yes</code>, <code>PermitTunnel no</code>, <code>X11Forwarding no</code></td><td>Live check "Port forwarding"</td></tr>
+      <tr><td>Brute force / DoS limits</td><td><code>MaxAuthTries 3</code>, <code>LoginGraceTime 20</code>, <code>MaxStartups 3:50:10</code>, <code>MaxSessions 2</code></td><td><code>docker exec ft_onion sshd -T | grep -i max</code></td></tr>
+      <tr><td>Key file permissions enforced</td><td><code>StrictModes yes</code></td><td><code>docker exec ft_onion ls -la /home/onion/.ssh</code></td></tr>
+      <tr><td>Idle sessions closed</td><td><code>ClientAliveInterval 300</code>, <code>ClientAliveCountMax 2</code></td><td><code>docker exec ft_onion sshd -T | grep -i clientalive</code></td></tr>
+      <tr><td>Less information for an attacker</td><td><code>DebianBanner no</code>, warning <code>Banner</code></td><td>Live check "Negotiated algorithms" (no Debian version)</td></tr>
+      <tr><td>Every login traced</td><td><code>LogLevel VERBOSE</code> (key fingerprint)</td><td><code>docker logs ft_onion 2>&amp;1 | grep -i accepted</code></td></tr>
+    </table></div>
+    <div class="note info"><strong>Why no fail2ban:</strong> through Tor every client
+       appears as <code>127.0.0.1</code>, so banning by IP would ban everybody. The limits per
+       connection (<code>MaxAuthTries</code>, <code>MaxStartups</code>) and key-only login are what
+       protects the service, plus <code>HiddenServiceMaxStreams</code> in <code>torrc</code>.</div>
+  </section>
+
+  <!-- ================================================================== -->
+  <section id="checklist">
+    <h2><span class="num">7</span> Evaluation checklist</h2>
+    <p class="lead">Click to tick. Progress is kept in this browser while the page is open.</p>
+    <div class="progress"><div class="bar"><i id="bar"></i></div><span id="count">0 / 0</span></div>
+    <div class="table-wrap">
+      <ul class="checklist" id="checklist">
+        <li><label><input type="checkbox"><span>The repository contains <code>index.html</code>, <code>nginx.conf</code>, <code>sshd_config</code> and <code>torrc</code>.</span></label></li>
+        <li><label><input type="checkbox"><span>The choice of Docker is justified and everything needed is in the repository.</span></label></li>
+        <li><label><input type="checkbox"><span>The web server is Nginx; no other server or framework serves the page.</span></label></li>
+        <li><label><input type="checkbox"><span>The page is a single static <code>index.html</code>.</span></label></li>
+        <li><label><input type="checkbox"><span>The page opens at a <code>xxxxxxxx.onion</code> address.</span></label></li>
+        <li><label><input type="checkbox"><span>HTTP works on port 80 of the <code>.onion</code> address.</span></label></li>
+        <li><label><input type="checkbox"><span>SSH works on port 4242 of the <code>.onion</code> address.</span></label></li>
+        <li><label><input type="checkbox"><span>No port is opened and no firewall rule is set.</span></label></li>
+        <li><label><input type="checkbox"><span>Bonus: password and root logins are refused.</span></label></li>
+        <li><label><input type="checkbox"><span>Bonus: weak algorithms and tunnels are refused.</span></label></li>
+        <li><label><input type="checkbox"><span>Bonus: brute force limits are set and explained.</span></label></li>
+      </ul>
+    </div>
+  </section>
+
+</main>
+
+<footer>ft_onion · Cybersecurity Piscine · tester</footer>
+
+<script>
+  const $ = id => document.getElementById(id);
+
+  // ---------- "Copy" buttons: copy only the command lines ----------
+  document.querySelectorAll(".cmd").forEach(block => {
+    const btn = document.createElement("button");
+    btn.className = "copy"; btn.type = "button"; btn.textContent = "Copy";
+    btn.addEventListener("click", async () => {
+      const pre = block.querySelector("pre");
+      const lines = pre.innerHTML.split("\n");
+      const clone = pre.cloneNode(true);
+      clone.querySelectorAll(".p, .c").forEach(el => el.remove());
+      const text = clone.textContent.split("\n")
+        .filter((l, i) => lines[i] && lines[i].includes('class="p"'))
+        .map(l => l.trimEnd()).join("\n");
+      try { await navigator.clipboard.writeText(text); btn.textContent = "Copied"; }
+      catch { btn.textContent = "Select manually"; }
+      btn.classList.add("done");
+      setTimeout(() => { btn.textContent = "Copy"; btn.classList.remove("done"); }, 1500);
+    });
+    block.appendChild(btn);
+  });
+
+  // ---------- live status ----------
+  let onion = null;
+  async function refresh() {
+    try {
+      const s = await (await fetch("/api/status", { cache: "no-store" })).json();
+      const torOk = s.tor_percent === 100;
+      $("l-tor").className = "light " + (torOk ? "ok" : "wait");
+      $("s-tor").textContent = torOk ? "connected" : `${s.tor_percent}% · ${s.tor_message}`;
+      $("l-onion").className = "light " + (s.onion ? "ok" : "wait");
+      $("s-onion").textContent = s.onion ? "address published" : "starting";
+      $("l-key").className = "light " + (s.key ? "ok" : "wait");
+      $("s-key").textContent = s.key ? "ready" : "not created yet";
+      if (s.onion && s.onion !== onion) {
+        onion = s.onion;
+        $("addr").textContent = `http://${onion}/`;
+        $("copy-addr").disabled = false;
+        $("onionlink").href = `http://${onion}/`;
+        $("onionlink").textContent = onion;
+      }
+    } catch {
+      $("s-tor").textContent = "tester not reachable";
+      $("l-tor").className = "light";
+    }
+  }
+  refresh();
+  setInterval(refresh, 3000);
+  $("copy-addr").addEventListener("click", async e => {
+    try { await navigator.clipboard.writeText(`http://${onion}/`); e.target.textContent = "Copied"; }
+    catch { e.target.textContent = "Select manually"; }
+    setTimeout(() => { e.target.textContent = "Copy"; }, 1500);
+  });
+
+  // ---------- live checks ----------
+  async function runCheck(row) {
+    const res = row.querySelector(".res"), btn = row.querySelector(".check-head .btn"), out = row.querySelector("pre");
+    res.className = "res run"; res.textContent = "running…"; btn.disabled = true;
+    try {
+      const d = await (await fetch(`/api/check/${row.dataset.id}`, { cache: "no-store" })).json();
+      res.className = "res " + (d.passed ? "pass" : "fail");
+      res.textContent = (d.passed ? "PASS" : "FAIL") + ` · ${d.seconds}s`;
+      out.textContent = `exit code ${d.exit_code}\n\n${d.output}`;
+      if (!d.passed) out.hidden = false;
+    } catch (e) {
+      res.className = "res fail"; res.textContent = "error";
+      out.textContent = String(e); out.hidden = false;
+    }
+    btn.disabled = false;
+  }
+  document.querySelectorAll(".check").forEach(row => {
+    row.querySelector(".check-head .btn").addEventListener("click", e => { e.stopPropagation(); runCheck(row); });
+    row.querySelector(".check-head").addEventListener("click", () => {
+      const out = row.querySelector("pre");
+      if (out.textContent) out.hidden = !out.hidden;
+    });
+  });
+  document.querySelectorAll("[data-runall]").forEach(btn => {
+    btn.addEventListener("click", async () => {
+      btn.disabled = true;
+      for (const row of document.querySelectorAll(`#g-${btn.dataset.runall} .check`)) await runCheck(row);
+      btn.disabled = false;
+    });
+  });
+
+  // ---------- evaluation checklist ----------
+  const boxes = [...document.querySelectorAll("#checklist input")];
+  const KEY = "ft_onion-checklist";
+  let saved = [];
+  try { saved = JSON.parse(sessionStorage.getItem(KEY)) || []; } catch {}
+  boxes.forEach((b, i) => { b.checked = !!saved[i]; });
+  function update() {
+    const done = boxes.filter(b => b.checked).length;
+    $("count").textContent = `${done} / ${boxes.length}`;
+    $("bar").style.width = `${100 * done / boxes.length}%`;
+    try { sessionStorage.setItem(KEY, JSON.stringify(boxes.map(b => b.checked))); } catch {}
+  }
+  boxes.forEach(b => b.addEventListener("change", update));
+  update();
+</script>
+</body>
+</html>
