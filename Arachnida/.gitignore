@@ -1,5 +1,2 @@
-# *.pdf
-# data/
-# notes/
-# __pycache__/
-.venv/
+# Images downloaded by spider (default -p path).
+data/

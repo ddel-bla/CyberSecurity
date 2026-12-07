@@ -1,4 +1,2 @@
-# *.pdf
-# notes/
-# __pycache__/
-# bonus/patched/
+# Patched copies of the binaries, produced by bonus/patch.sh.
+bonus/patched/

@@ -1,0 +1,19 @@
+# Common rules for every project.
+# Project-specific artifacts live in that project's own .gitignore.
+
+# Python
+__pycache__/
+*.py[cod]
+
+# Virtual environments
+.venv/
+venv/
+
+# Temporary files
+*.tmp
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+*~
+*.swp

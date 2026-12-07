@@ -1,4 +1,2 @@
-__pycache__/
-*.pyc
+# Scan output written by the tool.
 vaccine_results.json
-*.tmp

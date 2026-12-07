@@ -1,4 +1,4 @@
-# 42 Cybersecurity Piscine
+# Cybersecurity by 42
 
 My solutions to the **42 Cybersecurity Piscine** — a set of projects covering
 web scraping, cryptography, reverse engineering, malware behaviour, network
@@ -48,8 +48,7 @@ and a `notes/` folder that explains it line by line (in Spanish).
 └── <program>            the deliverable itself
 ```
 
-The project subject (PDF) lives inside each project folder; the full piscine
-subject is [`CyberSecurity.pdf`](CyberSecurity.pdf) at the repo root.
+Each project's subject (PDF) lives inside its own folder.
 
 ## Running a project
 
