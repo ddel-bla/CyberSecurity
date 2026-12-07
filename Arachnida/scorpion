@@ -63,15 +63,9 @@ def file_info(path):
     row("Name", os.path.basename(path))
     row("Path", os.path.abspath(path))
     row("Size", f"{st.st_size} bytes")
-    # st_birthtime is the real creation time where available (macOS/BSD,
-    # Windows with Python 3.12+); on Windows st_ctime is also creation time.
-    created = getattr(st, "st_birthtime", None)
-    if created is not None:
-        row("Created", fmt_time(created))
-    elif os.name == "nt":
-        row("Created", fmt_time(st.st_ctime))
-    else:
-        row("Metadata changed", fmt_time(st.st_ctime))
+    # Linux does not give the creation time: st_ctime is the last change of
+    # the file's metadata (permissions, name...), so it is labelled as such.
+    row("Metadata changed", fmt_time(st.st_ctime))
     row("Modified", fmt_time(st.st_mtime))
     row("Accessed", fmt_time(st.st_atime))
     row("Permissions", oct(st.st_mode & 0o777))
@@ -170,6 +164,8 @@ def strip_jpeg(data):
         if i + 2 > len(data):
             raise FormatError("truncated JPEG")
         length = struct.unpack(">H", data[i:i + 2])[0]
+        if i + length > len(data):
+            raise FormatError("truncated JPEG")
         segment = data[i:i + length]
         payload = segment[2:]
         if marker == 0xDA:  # SOS: compressed pixel data follows until the end
@@ -323,7 +319,10 @@ def anonymize(path):
     stripper = STRIPPERS.get(data[:2])
     if stripper is None:
         raise FormatError("unknown image format")
-    clean, removed = stripper(data)
+    try:
+        clean, removed = stripper(data)
+    except IndexError:  # the file ends in the middle of a block
+        raise FormatError("truncated image")
 
     section("Anonymize")
     if not removed:

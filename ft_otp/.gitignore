@@ -1,4 +1,5 @@
 # *.pdf
 # notes/
 # ft_otp.key
-# __pycache__/
+__pycache__/
+.venv/

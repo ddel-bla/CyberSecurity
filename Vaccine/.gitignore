@@ -1,0 +1,4 @@
+__pycache__/
+*.pyc
+vaccine_results.json
+*.tmp

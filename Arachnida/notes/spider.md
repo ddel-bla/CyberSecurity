@@ -28,7 +28,9 @@ a sí misma con `depth + 1`, y deja de bajar cuando `depth` llega al máximo.
 ```
 El *shebang*. Hace que `./spider` funcione directamente en Linux/macOS: el
 sistema busca `python3` y le pasa el archivo. Por eso el archivo no tiene
-extensión `.py` y necesita `chmod +x`.
+extensión `.py` y necesita `chmod +x`. Con el entorno virtual activado
+(`source .venv/bin/activate`), ese `python3` es el de `.venv`, que tiene
+`requests` instalado.
 
 | Import | Para qué |
 |---|---|
@@ -121,7 +123,7 @@ son la misma página: sin esto se visitaría varias veces.
 self.domain = urlparse(start_url).netloc        # p. ej. "localhost:8000"
 self.max_depth = depth if recursive else 0
 self.session = requests.Session()
-self.visited_pages = set()
+self.visited_pages = {}                         # URL -> menor profundidad
 self.seen_images = set()
 self.downloaded = 0
 ```
@@ -131,8 +133,8 @@ self.downloaded = 0
   dada. Con `-r` es el valor de `-l` (5 por defecto).
 - `Session`: reutiliza la conexión TCP entre peticiones al mismo servidor
   (más rápido) y aplica las cabeceras a todas.
-- `visited_pages`: páginas ya visitadas. **Evita bucles infinitos**
-  (A enlaza a B y B enlaza a A).
+- `visited_pages`: páginas ya visitadas, con la menor profundidad a la que se
+  ha llegado a cada una. **Evita bucles infinitos** (A enlaza a B y B enlaza a A).
 - `seen_images`: imágenes ya procesadas. **Evita descargar dos veces** la
   misma imagen aunque aparezca en varias páginas.
 
@@ -152,9 +154,9 @@ muestra cuántas imágenes se han guardado.
 
 Paso a paso:
 
-1. **¿Ya visitada?** (84-87): normaliza la URL y, si está en
-   `visited_pages`, sale. Si no, la apunta **antes** de descargarla, para que
-   un enlace a sí misma no provoque recursión.
+1. **¿Ya visitada?** (84-87): normaliza la URL y, si ya se visitó a la misma
+   profundidad o a una menor, sale. Si no, apunta la profundidad **antes** de
+   descargarla, para que un enlace a sí misma no provoque recursión.
 2. **Descargar la página** (89-95): `session.get(...)` y
    `raise_for_status()`, que lanza una excepción si el servidor responde con
    un error (404, 500...). Cualquier fallo de red (DNS, conexión rechazada,
@@ -197,7 +199,14 @@ fondo antes de pasar al siguiente.
 > profundidad 0, 1 y 2, y se descargan sus imágenes.
 
 > **Pregunta típica:** "¿Y si dos páginas se enlazan entre sí?"
-> `visited_pages` lo impide: cada URL se visita una sola vez.
+> `visited_pages` lo impide: al volver a una página la profundidad es mayor que
+> la apuntada, así que se sale.
+
+> **Pregunta típica:** "¿Por qué guardas la profundidad y no solo la URL?"
+> Porque el recorrido es en profundidad: puedo llegar a una página primero por
+> un camino largo, justo en el límite, y no seguir sus enlaces. Si después
+> aparece un camino más corto hay que repasarla, o faltarían imágenes que sí
+> están dentro de `-l`. Las imágenes no se repiten gracias a `seen_images`.
 
 ## 8. `download_image(url)` (líneas 120-134)
 
@@ -225,8 +234,7 @@ name = "".join(c if c.isalnum() or c in "._-" else "_" for c in name)
 ```
 Sustituye por `_` cualquier carácter que no sea letra, número, `.`, `_` o `-`.
 **Seguridad**: impide que un nombre malicioso como `..\..\x.jpg` escriba
-fuera de la carpeta destino (*path traversal*), y evita caracteres prohibidos
-en Windows (`:`, `?`, `*`...).
+fuera de la carpeta destino (*path traversal*).
 
 ```python
 while os.path.exists(candidate):
@@ -288,3 +296,25 @@ importa desde otro script.
 | ¿Y las imágenes en CSS (`background-image`)? | No se buscan; el enunciado habla de imágenes de la web y lo estándar son las etiquetas `<img>`. |
 | ¿Por qué `Session`? | Reutiliza la conexión y aplica el `User-Agent` a todas las peticiones. |
 | ¿Recursivo o iterativo? | Recursivo (DFS). Con profundidad 5 no hay riesgo de desbordar la pila de Python. |
+
+---
+
+## Para qué sirve en el mundo real
+
+**Caso de uso.** Descargar en masa recursos de una web (aquí, imágenes) es la
+base del *web scraping*: creación de datasets, archivística, monitorización de
+precios... En seguridad es la fase de **reconocimiento / OSINT**: recopilar de
+forma automática los activos públicos de un objetivo para mapear su superficie
+de exposición.
+
+**Quién la usa.** Analistas OSINT, red team (fase de recon), investigadores,
+periodistas de datos e ingenieros de datos.
+
+**Dónde SÍ y dónde NO.** Sí: tu propia web, objetivos con autorización, sitios
+cuyo `robots.txt` y términos lo permiten, con un ritmo de peticiones razonable.
+No: saltarte `robots.txt` o un *paywall*, recolectar datos personales, o lanzar
+tantas peticiones que degrades el servicio (eso roza el DoS).
+
+**Por qué importa aprenderlo.** Entiendes cómo un atacante automatiza el mapeo
+de tu superficie pública y, por el otro lado, cómo limitar esa exposición
+(*rate limiting*, `robots.txt`, no publicar lo que no debe ser público).

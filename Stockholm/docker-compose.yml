@@ -1,0 +1,10 @@
+services:
+  stockholm:
+    build: .
+    image: stockholm
+    container_name: stockholm
+    hostname: stockholm
+    # The program never needs the network, and malware should not have it
+    network_mode: none
+    # tini as PID 1: "docker stop" ends "sleep infinity" at once
+    init: true

@@ -12,7 +12,10 @@ one to run, it never sends a command.
 import json
 import os
 import re
+import signal
 import subprocess
+import sys
+import threading
 import time
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
@@ -102,17 +105,52 @@ def tor_bootstrap():
     return int(pct), msg.strip()
 
 
-def status():
-    pct, msg = tor_bootstrap()
+def onion_address():
+    """(address, mtime) of /shared/hostname. The ft_onion container rewrites the
+    file at every start, so a new mtime means the service was restarted."""
     try:
         with open("/shared/hostname", encoding="utf-8") as f:
-            onion = f.read().strip() or None
+            return f.read().strip() or None, os.fstat(f.fileno()).st_mtime
     except OSError:
-        onion = None
+        return None, None
+
+
+# The address being known does not mean the service can be reached yet: after
+# a start, Tor still has to publish the new descriptor of the hidden service
+# (until then the network only knows the old one, whose introduction points no
+# longer exist). This thread fetches the page through Tor until it works, and
+# starts again every time the service restarts.
+reachable = {"key": None, "ok": False}
+
+
+def watch_service():
+    while True:
+        try:
+            key = onion_address()
+            if key != reachable["key"]:
+                reachable.update(key=key, ok=False)
+            if key[0] and not reachable["ok"] and tor_bootstrap()[0] == 100:
+                proc = subprocess.run(
+                    ["curl", "-s", "-o", "/dev/null", "--max-time", "130",
+                     "--socks5-hostname", "127.0.0.1:9050", f"http://{key[0]}/"],
+                    capture_output=True)
+                if proc.returncode == 0 and onion_address() == key:
+                    reachable["ok"] = True
+                    print(f"tester: hidden service reachable through Tor ({key[0]})", flush=True)
+        except Exception as e:  # keep watching: the thread must never die
+            print(f"tester: reachability check failed: {e}", flush=True)
+        time.sleep(5)
+
+
+def status():
+    pct, msg = tor_bootstrap()
+    key = onion_address()
     return {
         "tor_percent": pct,
         "tor_message": msg,
-        "onion": onion,
+        "onion": key[0],
+        # only if the check was done for this start of the service
+        "reachable": bool(key[0]) and reachable["ok"] and reachable["key"] == key,
         "key": os.path.isfile("/shared/id_ed25519"),
     }
 
@@ -165,4 +203,8 @@ class Handler(SimpleHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    # As PID 1 of the container, Python ignores SIGTERM unless it has a handler:
+    # without this, "docker stop" waits 10 s and then kills the container.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    threading.Thread(target=watch_service, daemon=True).start()
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()

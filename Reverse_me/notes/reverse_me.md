@@ -2,7 +2,7 @@
 
 Esta guía explica, paso a paso, cómo se ha resuelto cada binario, de dónde
 sale cada contraseña, qué hace cada `source.c` y cómo funcionan los parches
-del bonus. Está en `notes/`, que va en `.gitignore`, así que no se entrega.
+del bonus.
 
 ---
 
@@ -57,11 +57,15 @@ gdb ./binary/level1
 (gdb) break strcmp
 (gdb) run
 Please enter key: AAAA
-(gdb) x/s $esp        # 1er argumento (32-bit, en la pila): lo que escribí
-(gdb) x/s ...         # 2º argumento: "__stack_check"
+(gdb) x/s *(char **)($esp + 4)    # 1er argumento: lo que escribí ("AAAA")
+(gdb) x/s *(char **)($esp + 8)    # 2º argumento: "__stack_check"
 ```
 
 Al parar en `strcmp` se ven los dos argumentos: el segundo es la clave buena.
+En 32 bits los argumentos van en la pila; al entrar en la función, `$esp`
+apunta a la dirección de retorno, así que el primero está en `$esp + 4` y el
+segundo en `$esp + 8`. (En level3, de 64 bits, van en registros: `x/s $rdi` y
+`x/s $rsi`.)
 
 ### `password`
 
@@ -117,9 +121,16 @@ Y la entrada debe empezar por `00`. Entonces:
 
 **Contraseña: `00101108097098101114101`**
 
-(El enunciado avisa de que hay varias contraseñas válidas: cualquier cadena de
-dígitos que produzca esos mismos códigos sirve, p. ej. rellenando con ceros a
-la izquierda distinto; esta es la directa.)
+### Otras contraseñas válidas
+
+El enunciado avisa de que hay varias. Esta es la directa, pero también valen
+(todas comprobadas con el binario original):
+
+| Contraseña | Por qué funciona |
+|---|---|
+| `00357108097098101114101` | `(char)357` = 357 - 256 = 101 = `e`: al guardar en un `char` solo cuenta el byte bajo |
+| `00101108+97098101114101` | `atoi("+97")` = 97: `atoi` acepta un signo delante |
+| `00101108097098101114101999` | `%23s` solo lee 23 caracteres: lo que sobra ni se lee |
 
 ### Funciones señuelo
 
@@ -135,7 +146,7 @@ gdb ./binary/level2
 (gdb) break strcmp
 (gdb) run
 Please enter key: 00101108097098101114101
-(gdb) x/s *(char**)($esp)      # key construida: "delabere"
+(gdb) x/s *(char **)($esp + 4)    # 1er argumento: la key construida, "delabere"
 ```
 
 ---
@@ -168,6 +179,9 @@ switch (resultado del strcmp):
 ```
 
 **Contraseña: `42042042042042042042042`**
+
+Por los mismos motivos que en level2 también valen, por ejemplo,
+`42298298298298298298298` (298 - 256 = 42) y `42+42+42+42+42+42+42+42`.
 
 ### El switch ofuscado
 
@@ -251,8 +265,9 @@ Es cómo el compilador inicializa un `char[14]` literal; no es ofuscación.
 e ignora los ceros a la izquierda: `atoi("042") == 42`. El octal solo aplica a
 literales en el código fuente C, no a `atoi`.
 
-**¿Por qué `%23s` en level2/level3?** Limita la lectura a 23 caracteres para no
-desbordar el buffer de entrada. Por eso la contraseña tiene 23 caracteres justo.
+**¿Por qué `%23s` en level2/level3?** Limita la lectura a 23 caracteres (más el
+` `) para no desbordar el buffer de entrada. La contraseña directa ocupa justo
+23: 2 de prefijo + 7 grupos de 3. Lo que se escriba detrás no se lee.
 
 **¿Por qué el parche no cambia el tamaño del fichero?** Porque reescribo bytes
 "in place" (mismo número de bytes). Si cambiara el tamaño tendría que recolocar
@@ -266,3 +281,24 @@ biblioteca que lo engaña desde fuera en ejecución.
 `objdump -d binary/level2 | grep -E "call.*<(xd|xxd|...)>"` no devuelve nada:
 nunca se llaman. Solo `main`, `no`, `ok` (y en level3 las `_syscall_malloc`)
 participan de verdad.
+
+---
+
+## Para qué sirve en el mundo real
+
+**Caso de uso.** La ingeniería inversa permite analizar software del que no
+tienes el código fuente: estudiar **malware**, buscar **vulnerabilidades** en
+binarios, auditar formatos y protocolos cerrados, o resolver retos de **CTF**.
+Parchear un binario es la base del análisis de protecciones y del *hot-patching*.
+
+**Quién la usa.** Analistas de malware, investigadores de vulnerabilidades,
+equipos de CTF e ingenieros de seguridad.
+
+**Dónde SÍ y dónde NO.** Sí: tu propio software, muestras de malware en un
+entorno aislado, retos/CTF, o binarios que tienes permiso de analizar. No:
+saltarte la licencia o el DRM de software ajeno (es ilegal).
+
+**Por qué importa aprenderlo.** Entiendes cómo piensa un atacante al romper una
+comprobación, y por qué una protección que vive en el cliente (*security by
+obscurity*) nunca es suficiente: todo lo que llega a manos del usuario se puede
+analizar y modificar.

@@ -41,8 +41,9 @@ make up
 
 Without `make`: `docker compose up -d --build`.
 
-The first build downloads Debian packages and takes a few minutes. Then both
-Tor processes need about a minute to connect.
+The first build downloads Debian packages and takes a few minutes. Then the
+hidden service can take a few minutes (up to about 4 after a restart) to be
+reachable through Tor: the manual says when.
 
 ## 3. Open the manual
 

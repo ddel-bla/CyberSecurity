@@ -2,3 +2,4 @@
 # data/
 # notes/
 # __pycache__/
+.venv/

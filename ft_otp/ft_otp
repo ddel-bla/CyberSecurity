@@ -4,16 +4,22 @@
 Usage:
     ./ft_otp -g KEY     store a hexadecimal key (>= 64 chars) encrypted in ft_otp.key
     ./ft_otp -k FILE    print the 6-digit one-time password for the current time
+    ./ft_otp -q [KEY]   store a key (generated at random if KEY is omitted) and
+                        print a QR code to enroll it in an authenticator app
 """
 
 import argparse
+import base64
 import hashlib
 import hmac
+import io
 import os
+import secrets
 import string
 import struct
 import sys
 import time
+from urllib.parse import quote
 
 from cryptography.fernet import Fernet, InvalidToken
 
@@ -21,6 +27,7 @@ KEY_FILE = "ft_otp.key"
 MIN_KEY_LENGTH = 64
 DIGITS = 6           # length of the one-time password
 TIME_STEP = 30       # seconds each password is valid (RFC 6238 default)
+ISSUER = "ft_otp"    # label shown by the authenticator app
 
 # The key that encrypts ft_otp.key. It is kept outside the project folder,
 # readable only by the user, so ft_otp.key alone is useless if it leaks.
@@ -101,11 +108,73 @@ def master_key(create):
     return key
 
 
-def save_key(arg):
-    hex_key = read_hex_key(arg)
+def store_hex_key(hex_key):
+    """Encrypt `hex_key` with the master key and write it to ft_otp.key."""
     token = Fernet(master_key(create=True)).encrypt(hex_key.encode())
     write_private(KEY_FILE, token)
+
+
+def save_key(arg):
+    hex_key = read_hex_key(arg)
+    store_hex_key(hex_key)
     print(f"Key was successfully saved in {KEY_FILE}.")
+
+
+# ---------------------------------------------------------------------------
+# QR code (bonus): enroll the key in an authenticator app
+# ---------------------------------------------------------------------------
+
+def generate_seed():
+    """A fresh random key: MIN_KEY_LENGTH hexadecimal characters."""
+    return secrets.token_hex(MIN_KEY_LENGTH // 2)
+
+
+def otpauth_uri(hex_key, account, issuer=ISSUER):
+    """The otpauth:// URI (Key Uri Format) that authenticator apps read.
+    The shared secret travels Base32-encoded, as those apps expect."""
+    secret = base64.b32encode(bytes.fromhex(hex_key)).decode().rstrip("=")
+    label = quote(f"{issuer}:{account}")
+    return (f"otpauth://totp/{label}?secret={secret}"
+            f"&issuer={quote(issuer)}&algorithm=SHA1"
+            f"&digits={DIGITS}&period={TIME_STEP}")
+
+
+def print_qr(uri):
+    """Draw the URI as a QR code in the terminal (needs the `qrcode` package)."""
+    try:
+        import qrcode
+    except ImportError:
+        raise OTPError("the 'qrcode' package is required for -q "
+                       "(pip install -r requirements.txt).")
+    qr = qrcode.QRCode(error_correction=qrcode.constants.ERROR_CORRECT_M,
+                       border=2)
+    qr.add_data(uri)
+    qr.make(fit=True)
+    # The block characters are UTF-8; write them as such whatever the terminal
+    # encoding (a Windows console defaults to cp1252 and would fail otherwise).
+    try:
+        sys.stdout.flush()   # keep the QR after the text already printed
+        out = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", newline="")
+    except (AttributeError, io.UnsupportedOperation):
+        qr.print_ascii(invert=True)          # stdout has no raw buffer
+    else:
+        qr.print_ascii(out=out, invert=True)
+        out.flush()
+        out.detach()                         # keep sys.stdout.buffer open
+
+
+def qr_command(arg):
+    """Store a key (random if `arg` is None) and show its enrollment QR code."""
+    hex_key = generate_seed() if arg is None else read_hex_key(arg)
+    store_hex_key(hex_key)
+    account = os.environ.get("USER") or os.environ.get("USERNAME") or "user"
+    uri = otpauth_uri(hex_key, account)
+    print(f"Key was successfully saved in {KEY_FILE}.")
+    if arg is None:
+        print(f"\nGenerated seed (keep it safe): {hex_key}")
+    print("\nScan this QR code with Google Authenticator, Authy, etc.:\n")
+    print_qr(uri)
+    print(f"\nOr enter the key manually:\n{uri}")
 
 
 def load_key(path):
@@ -137,11 +206,17 @@ def main():
     group.add_argument("-k", metavar="FILE",
                        help=f"print the one-time password for the key stored in FILE "
                             f"(usually {KEY_FILE})")
+    group.add_argument("-q", metavar="KEY", nargs="?", const="",
+                       help=f"save KEY (a hexadecimal key of at least {MIN_KEY_LENGTH} "
+                            f"characters, or a file; random if omitted) and print a QR "
+                            f"code to enroll it in an authenticator app")
     args = parser.parse_args()
 
     try:
         if args.g is not None:
             save_key(args.g)
+        elif args.q is not None:
+            qr_command(args.q or None)
         else:
             print(totp(load_key(args.k)))
     except (OTPError, OSError) as e:

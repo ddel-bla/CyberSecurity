@@ -1,0 +1,55 @@
+# Inquisitor - a small LAN to demonstrate ARP poisoning over FTP.
+#
+#   server   an FTP server (vsftpd).           10.42.0.10  (the "source")
+#   victim   an FTP client.                    10.42.0.20  (the "target")
+#   attacker runs inquisitor between them.     10.42.0.30
+#
+# The three share one bridge network, so they are on the same Ethernet segment
+# and ARP works between them. MACs are fixed so the examples are reproducible.
+# Only the attacker gets NET_RAW/NET_ADMIN (raw sockets + ip_forward); the
+# ports are published nowhere.
+
+services:
+  server:
+    build: ./server
+    image: inquisitor_server
+    container_name: inquisitor_server
+    hostname: server
+    mac_address: 02:42:0a:2a:00:10
+    networks:
+      lan:
+        ipv4_address: 10.42.0.10
+
+  victim:
+    build: .
+    image: inquisitor
+    container_name: inquisitor_victim
+    hostname: victim
+    mac_address: 02:42:0a:2a:00:20
+    depends_on: [server]
+    networks:
+      lan:
+        ipv4_address: 10.42.0.20
+    command: ["sleep", "infinity"]
+
+  attacker:
+    build: .
+    image: inquisitor
+    container_name: inquisitor_attacker
+    hostname: attacker
+    mac_address: 02:42:0a:2a:00:30
+    depends_on: [server, victim]
+    cap_add:
+      - NET_RAW        # raw AF_PACKET sockets
+      - NET_ADMIN      # toggle ip_forward / send_redirects
+    networks:
+      lan:
+        ipv4_address: 10.42.0.30
+    command: ["sleep", "infinity"]
+
+networks:
+  lan:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 10.42.0.0/24

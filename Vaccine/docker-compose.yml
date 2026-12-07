@@ -1,0 +1,43 @@
+# Vaccine - a self-contained lab: a vulnerable target and the scanner.
+#
+#   db       MySQL, one of the two target engines.
+#   web      the vulnerable web app (SQLite + MySQL backends).
+#   scanner  runs the vaccine tool against web.
+#
+# Everything talks over the private network; only the web target is published,
+# on 127.0.0.1:8000, so you can browse the vulnerable shop in a browser.
+
+services:
+  db:
+    image: mysql:8.0
+    container_name: vaccine_db
+    hostname: db
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+      MYSQL_DATABASE: shop
+    volumes:
+      - ./target/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    networks: [lab]
+
+  web:
+    build: ./target
+    image: vaccine_target
+    container_name: vaccine_web
+    hostname: web
+    depends_on: [db]
+    networks: [lab]
+    ports:
+      # Only on 127.0.0.1: browse the vulnerable shop at http://localhost:8000
+      - "127.0.0.1:8000:8000"
+
+  scanner:
+    build: .
+    image: vaccine
+    container_name: vaccine_scanner
+    hostname: scanner
+    depends_on: [web]
+    networks: [lab]
+    command: ["sleep", "infinity"]
+
+networks:
+  lab:

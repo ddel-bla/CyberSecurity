@@ -68,7 +68,7 @@ class Spider:
         self.path = path
         self.session = requests.Session()
         self.session.headers.update(HEADERS)
-        self.visited_pages = set()
+        self.visited_pages = {}  # URL -> smallest depth it was visited at
         self.seen_images = set()
         self.downloaded = 0
 
@@ -82,9 +82,9 @@ class Spider:
 
     def crawl(self, url, depth):
         url = normalize(url)
-        if url in self.visited_pages:
+        if self.visited_pages.get(url, depth + 1) <= depth:
             return
-        self.visited_pages.add(url)
+        self.visited_pages[url] = depth
 
         print(f"[depth {depth}] {url}")
         try:

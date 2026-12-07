@@ -14,19 +14,8 @@ tor -f /etc/tor/torrc &
     until [ -s /shared/hostname ]; do sleep 1; done
     HOST=$(cat /shared/hostname)
     echo "tester: gateway ready, http://localhost:8081 -> http://$HOST/ (through Tor)"
-    # Warm-up: the first connection to a hidden service is slow (Tor downloads
-    # its descriptor and builds the circuits). Do it now, in the background,
-    # so the evaluator's first request is fast.
-    (
-        for _ in 1 2 3 4 5; do
-            if curl -s -o /dev/null --socks5-hostname 127.0.0.1:9050 --max-time 180 "http://$HOST/"; then
-                echo "tester: hidden service reached through Tor"
-                exit 0
-            fi
-            sleep 5
-        done
-        echo "tester: hidden service not reachable yet (Tor may still be connecting)" >&2
-    ) &
+    # server.py checks in the background when the hidden service becomes
+    # reachable (the manual shows it in its status panel).
     # SOCKS4A: the name is sent to Tor, which is the only one able to resolve .onion
     exec socat TCP-LISTEN:8081,fork,reuseaddr SOCKS4A:127.0.0.1:"$HOST":80,socksport=9050
 ) &

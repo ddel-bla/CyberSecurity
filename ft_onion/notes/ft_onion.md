@@ -176,7 +176,12 @@ La versión 3 es la única que admite Tor actualmente, así que no hace falta
 - `KexAlgorithms`: `sntrup761x25519` (híbrido **post-cuántico**) y
   `curve25519`. Fuera Diffie-Hellman clásico.
 - `Ciphers`: `chacha20-poly1305`, `aes-gcm`. Fuera CBC (ataques conocidos).
-- `MACs`: solo `-etm` (*encrypt-then-MAC*, la construcción segura).
+- `MACs`: solo `-etm` (*encrypt-then-MAC*, la construcción segura). En la
+  práctica no se usa nunca: los tres cifrados permitidos son **AEAD** (cifran y
+  autentican a la vez), así que el MAC es "implícito" (`ssh -v` muestra
+  `MAC: <implicit>`). Por eso `ssh -m hmac-sha1` **conecta igualmente**: no se
+  acepta un MAC débil, se negocia un cifrado AEAD que no lo necesita. Si el
+  evaluador lo prueba, esta es la explicación.
 - `HostKeyAlgorithms` y `PubkeyAcceptedAlgorithms`: solo `ssh-ed25519`. Fuera
   RSA/SHA-1 y DSA.
 
@@ -223,6 +228,12 @@ llegar a otras cosas del contenedor o de la red Tor.
    muere, el contenedor termina (y `restart: unless-stopped` lo reinicia). Se
    pasan los PID para no terminar cuando acaba el proceso que publica la
    dirección.
+8. `trap stop TERM INT`: `docker stop` envía `SIGTERM` al proceso 1 del
+   contenedor, que es este script. El kernel **no** entrega a un proceso 1 las
+   señales que no tienen manejador, así que sin el `trap` bash la ignoraría,
+   Docker esperaría 10 s y mataría todo con `SIGKILL`. Con el `trap` se paran
+   Nginx, sshd y Tor ordenadamente y el contenedor termina al momento. Por lo
+   mismo, `tester/server.py` instala un manejador de `SIGTERM`.
 
 ## 8. `docker-compose.yml` y `Makefile`
 
@@ -237,10 +248,10 @@ llegar a otras cosas del contenedor o de la red Tor.
 | Pieza | Qué hace |
 |---|---|
 | `torrc` | Tor como **cliente**: `SocksPort 0.0.0.0:9050` con `SocksPolicy` (solo redes privadas). Lo contrario que el del servicio. |
-| `entrypoint.sh` | Arranca Tor; cuando hay dirección, lanza la **pasarela** (`socat` en 8081 → SOCKS4A → `.onion:80`) y un **precalentamiento** (primera petición en segundo plano, que es la lenta); luego el servidor del manual. |
+| `entrypoint.sh` | Arranca Tor; cuando hay dirección, lanza la **pasarela** (`socat` en 8081 → SOCKS4A → `.onion:80`); luego el servidor del manual. |
 | `ssh_config` | Para `*.onion`: `ProxyCommand nc -X 5 -x 127.0.0.1:9050 %h %p` (ssh no habla SOCKS; netcat abre la conexión por Tor), puerto 4242, usuario `onion`, clave del evaluador. |
 | `bin/onion`, `onion-curl`, `onion-ssh` | Atajos que imprimen el comando real que ejecutan (`set -x`). |
-| `server.py` | Sirve el manual y ejecuta las comprobaciones. **Los comandos son fijos**: el navegador solo elige cuál por su nombre; no puede mandar comandos (sin inyección). |
+| `server.py` | Sirve el manual y ejecuta las comprobaciones. **Los comandos son fijos**: el navegador solo elige cuál por su nombre; no puede mandar comandos (sin inyección). Un hilo en segundo plano pide la página por Tor hasta que responde y vuelve a empezar cada vez que el servicio se reinicia: así el manual solo marca *reachable through Tor* cuando de verdad se llega. |
 | `manual/` | La página del manual. |
 
 **SOCKS4A vs SOCKS5h**: las dos variantes mandan **el nombre** al proxy en
@@ -252,7 +263,12 @@ lugar de resolverlo en local. Es imprescindible para `.onion`.
 
 - HTTP 200 a través de Tor, `Server: nginx` sin versión, 404 para otras
   rutas, 405 para POST.
-- Sin Tor no se llega (redes separadas).
+- Sin Tor no se llega (redes separadas). Y aunque se estuviera en la misma red:
+  un contenedor puesto a propósito en la red de `ft_onion` recibe *connection
+  refused* en los puertos 80 y 4242, porque solo escuchan en `127.0.0.1`.
+- Túneles: `ssh -L` abre en el cliente, pero al usarlo el servidor responde
+  `administratively prohibited`.
+- `docker stop` para el contenedor al momento (sin esperar los 10 s).
 - SSH con clave: OK. Contraseña, root, túneles, cifrado CBC y DH antiguo:
   **rechazados**.
 - `docker port ft_onion` vacío, `PortBindings` = `map[]`, `ss` solo muestra
@@ -276,7 +292,30 @@ lugar de resolverlo en local. Es imprescindible para `.onion`.
 | ¿Por qué la contraseña es `*` y no `!`? | `!` bloquea la cuenta (sshd rechazaría la clave); `*` solo significa "no hay contraseña". |
 | ¿Por qué no fail2ban? | Todo llega desde `127.0.0.1`: banearía a todos. |
 | ¿Qué es `sntrup761x25519`? | Intercambio de claves híbrido: clásico (curve25519) + post-cuántico. |
+| ¿El tester no abre puertos? | Los del tester (8080, 8081, 9050) son de la herramienta de evaluación, no del servicio, y solo en `127.0.0.1`. El servicio no publica ninguno. |
+| ¿Por qué `ssh -m hmac-sha1` conecta? | Los cifrados permitidos son AEAD: el MAC no se usa (`MAC: <implicit>`). |
 | ¿Por qué dos contenedores? | Uno es el proyecto; el otro sustituye a Tor Browser para evaluar sin instalar nada. |
 | ¿Por qué redes separadas? | Para demostrar que el único camino entre ellos es Tor. |
+| ¿Por qué tras reiniciar tarda en responder? | La dirección es la misma, pero los puntos de introducción son nuevos. Hasta que Tor publica el descriptor nuevo, la red solo conoce el viejo, que apunta a puntos que ya no existen. |
 | ¿La dirección cambia al reiniciar? | No: las claves están en el volumen `onion_data`. Solo `make clean` la cambia. |
 | ¿Por qué Chrome no abre el `.onion`? | Lo bloquea aunque tenga proxy. Firefox sí (con DNS por SOCKS) o la pasarela. |
+
+---
+
+## Para qué sirve en el mundo real
+
+**Caso de uso.** Dos técnicas: publicar un servicio **sin revelar su IP ni su
+ubicación** (anonimato del servidor, resistencia a la censura) y **endurecer el
+acceso remoto por SSH**.
+
+**Quién la usa.** Activistas, periodistas y proyectos como SecureDrop usan los
+servicios ocultos de Tor; y cualquier administrador de sistemas aplica el
+endurecimiento de SSH en sus servidores.
+
+**Dónde SÍ y dónde NO.** Sí: servicios legítimos que necesitan privacidad o
+resistir el bloqueo; el *hardening* de SSH vale para cualquier servidor de
+producción. No: usar `.onion` para ocultar actividad ilícita.
+
+**Por qué importa aprenderlo.** El anonimato de servidor es un concepto potente,
+pero lo más transferible es el endurecimiento de SSH (solo clave pública, sin
+root, criptografía moderna, sin reenvíos) que se usa a diario en producción.

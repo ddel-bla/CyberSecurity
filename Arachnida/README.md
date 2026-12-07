@@ -11,12 +11,19 @@ Cybersecurity Piscine: introductory project to web scraping and metadata.
 
 ## 1. Install
 
-Run every command from the root of the repository.
+Run every command from the root of the project. The dependencies go in a
+virtual environment (`.venv/`), so nothing is installed in the system Python.
 
 ```sh
-pip3 install -r requirements.txt
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
 chmod +x spider scorpion
 ```
+
+Activate it again (`source .venv/bin/activate`) in every new terminal;
+`deactivate` leaves it. On Debian / Ubuntu, if the first command fails:
+`sudo apt install python3-venv`.
 
 `requests` is used for HTTP requests and `Pillow` to open image files. The
 crawling, HTML parsing, metadata display and anonymization logic are written
@@ -28,9 +35,9 @@ by hand (no `wget`, no `scrapy`).
 python3 -m http.server 8000 -d test_site
 ```
 
-Leave it running and use another terminal for the tests. spider only accepts
-`http://` and `https://` URLs, so the site has to be served this way, not
-opened as a `file://` page. No internet connection is needed.
+Leave it running and use another terminal for the tests (activate `.venv` there
+too). spider only accepts `http://` and `https://` URLs, so the site has to be
+served this way, not opened as a `file://` page. No internet connection is needed.
 
 ## 3. Open the manual
 
@@ -41,7 +48,7 @@ an evaluation checklist. It is also the first page of the test site.
 ## Restore the test images
 
 ```sh
-python3 test_site/make_images.py
+python3 test_site/make_images.py     # with .venv active
 ```
 
 Recreates every image under `test_site/` with its original metadata. Use it if

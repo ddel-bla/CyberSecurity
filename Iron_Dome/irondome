@@ -1,0 +1,826 @@
+#!/usr/bin/env python3
+"""irondome - a daemon that detects ransomware-like activity (Cybersecurity Piscine).
+
+It watches one or more critical paths and reports to
+/var/log/irondome/irondome.log:
+  - disk read abuse: a process reading from disk faster than a limit,
+  - intensive cryptographic activity: a process using a crypto library (or a
+    crypto tool) with high CPU usage,
+  - entropy changes: files whose content suddenly looks random (encrypted),
+    and many of them in a short time (a ransomware at work).
+Bonus: incremental backups of the watched paths in ~/backup.
+
+Only the standard library is used (inotify through ctypes).
+"""
+
+import argparse
+import collections
+import ctypes
+import ctypes.util
+import errno
+import fcntl
+import logging
+import math
+import os
+import pwd
+import resource
+import select
+import shutil
+import signal
+import stat
+import struct
+import sys
+import time
+
+VERSION = "irondome 1.0"
+LOG_DIR = "/var/log/irondome"
+LOG_FILE = os.path.join(LOG_DIR, "irondome.log")
+PID_FILE = "/run/irondome.pid"
+# Without arguments: the users' data, which is what a ransomware encrypts.
+DEFAULT_PATHS = ["/home"]
+MEMORY_LIMIT = 100 * 1024 * 1024        # the subject: never more than 100 MB
+TICK = 1.0                               # seconds between two process scans
+WINDOW = 3                               # ticks a rate is averaged over
+COOLDOWN = 30                            # seconds before the same alert again
+
+# Entropy (bits per byte, 0 = constant, 8 = random)
+SAMPLE_SIZE = 64 * 1024                  # bytes read from each file
+MIN_SIZE = 1024                          # smaller files: entropy not meaningful
+HIGH_ENTROPY = 7.5                       # above this, the content looks encrypted
+ENTROPY_JUMP = 1.0                       # minimum rise to call it a change
+BURST_FILES = 5                          # this many entropy alerts...
+BURST_SECONDS = 10                       # ...in this many seconds = ransomware
+MAX_TRACKED = 50000                      # files whose entropy is remembered
+PENDING_DELAY = 1.0                      # wait before judging a new file
+# Already compressed or encrypted by nature: high entropy is normal
+COMPRESSED = frozenset("""
+.7z .gz .tgz .bz2 .xz .zst .zip .rar .jar .apk .deb .rpm .cab .jpg .jpeg .png
+.gif .webp .heic .mp3 .mp4 .m4a .aac .ogg .opus .flac .mkv .webm .avi .mov
+.pdf .docx .xlsx .pptx .odt .ods .odp .woff .woff2 .gpg .asc .pgp .enc .kdbx
+""".split())
+
+# Crypto activity: libraries mapped in the process, or well-known tools
+CRYPTO_LIBRARIES = ("libcrypto", "libsodium", "libgcrypt", "libmbedcrypto",
+                    "libnettle", "libhogweed", "libgnutls", "libwolfssl",
+                    "libbotan", "libtomcrypt")
+CRYPTO_TOOLS = frozenset(("openssl", "gpg", "gpg2", "ccrypt", "mcrypt", "age",
+                          "aescrypt", "scrypt", "cryptsetup", "veracrypt",
+                          "7z", "7za", "7zr"))
+
+# inotify (see "man 7 inotify")
+IN_CLOSE_WRITE = 0x00000008
+IN_MOVED_FROM = 0x00000040
+IN_MOVED_TO = 0x00000080
+IN_CREATE = 0x00000100
+IN_DELETE = 0x00000200
+IN_DELETE_SELF = 0x00000400
+IN_MOVE_SELF = 0x00000800
+IN_Q_OVERFLOW = 0x00004000
+IN_IGNORED = 0x00008000
+IN_ONLYDIR = 0x01000000
+IN_DONT_FOLLOW = 0x02000000
+IN_ISDIR = 0x40000000
+WATCH_MASK = (IN_CLOSE_WRITE | IN_MOVED_FROM | IN_MOVED_TO | IN_CREATE |
+              IN_DELETE | IN_DELETE_SELF | IN_MOVE_SELF | IN_ONLYDIR | IN_DONT_FOLLOW)
+EVENT_HEADER = struct.Struct("iIII")     # wd, mask, cookie, len
+
+BACKUP_KEEP = 20                         # snapshots kept in ~/backup
+
+log = logging.getLogger("irondome")
+logging.addLevelName(logging.WARNING, "ALERT")
+
+
+class IronDomeError(Exception):
+    pass
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+def read_text(path):
+    with open(path, encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+
+def shannon_entropy(data):
+    """Shannon entropy of a byte string, in bits per byte (0 to 8)."""
+    n = len(data)
+    counts = collections.Counter(data).values()
+    return -sum(c / n * math.log2(c / n) for c in counts)
+
+
+def file_entropy(path):
+    """Entropy of the first SAMPLE_SIZE bytes of a regular file, or None if it
+    cannot be read or is too small to say anything."""
+    try:
+        if not stat.S_ISREG(os.lstat(path).st_mode):
+            return None
+        with open(path, "rb") as f:
+            data = f.read(SAMPLE_SIZE)
+    except OSError:
+        return None
+    return shannon_entropy(data) if len(data) >= MIN_SIZE else None
+
+
+def printable(text):
+    return "".join(c if c.isprintable() else "?" for c in text)
+
+
+def memory_rss():
+    for line in read_text("/proc/self/status").splitlines():
+        if line.startswith("VmRSS:"):
+            return int(line.split()[1]) * 1024
+    return 0
+
+
+class Alerts:
+    """Writes alerts, at most once per COOLDOWN for the same key."""
+
+    def __init__(self):
+        self.last = {}
+
+    def __call__(self, kind, message, key=None):
+        now = time.monotonic()
+        if key is not None:
+            if now - self.last.get(key, -COOLDOWN) < COOLDOWN:
+                return
+            self.last[key] = now
+            if len(self.last) > 10000:
+                self.last = {k: t for k, t in self.last.items() if now - t < COOLDOWN}
+        log.warning("[%s] %s", kind, message)
+
+
+# ---------------------------------------------------------------------------
+# Entropy of the watched files (inotify)
+# ---------------------------------------------------------------------------
+
+class Inotify:
+    def __init__(self):
+        name = ctypes.util.find_library("c") or "libc.so.6"
+        self.libc = ctypes.CDLL(name, use_errno=True)
+        self.fd = self.libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
+        if self.fd < 0:
+            raise IronDomeError(f"inotify: {os.strerror(ctypes.get_errno())}")
+
+    def add(self, path):
+        wd = self.libc.inotify_add_watch(self.fd, os.fsencode(path), WATCH_MASK)
+        if wd < 0:
+            raise OSError(ctypes.get_errno(), os.strerror(ctypes.get_errno()), path)
+        return wd
+
+    def remove(self, wd):
+        self.libc.inotify_rm_watch(self.fd, wd)
+
+    def read(self):
+        try:
+            data = os.read(self.fd, 64 * 1024)
+        except BlockingIOError:
+            return
+        i = 0
+        while i + EVENT_HEADER.size <= len(data):
+            wd, mask, cookie, length = EVENT_HEADER.unpack_from(data, i)
+            raw = data[i + EVENT_HEADER.size:i + EVENT_HEADER.size + length]
+            i += EVENT_HEADER.size + length
+            yield wd, mask, cookie, os.fsdecode(raw.rstrip(b"\0"))
+
+
+class EntropyMonitor:
+    def __init__(self, inotify, targets, excluded, alert):
+        self.alert = alert
+        self.excluded = excluded
+        self.inotify = inotify
+        self.watches = {}            # wd -> (folder, only these names or None)
+        self.baseline = {}           # path -> entropy last seen
+        self.max_tracked = MAX_TRACKED
+        self.pending = {}            # new file -> time it appeared
+        self.removed = {}            # path -> (entropy, time) of removed files
+        self.moved = {}              # rename cookie -> (folder moved away, time)
+        self.recent = collections.deque()   # times of the last entropy alerts
+        self.full_warned = False
+        for target in targets:
+            if os.path.isdir(target):
+                self.watch_tree(target, scan=True)
+            else:   # a single file: watch its folder, only for that name
+                folder, name = os.path.split(target)
+                self.watch(folder, {name})
+                self.remember(target, file_entropy(target))
+
+    def is_excluded(self, path):
+        return any(path == e or path.startswith(e + os.sep) for e in self.excluded)
+
+    def watch(self, folder, names=None):
+        try:
+            wd = self.inotify.add(folder)
+        except OSError as e:
+            if e.errno == errno.ENOSPC:
+                if not self.full_warned:
+                    log.error("inotify watch limit reached (fs.inotify.max_user_watches): "
+                              "some folders are not watched")
+                    self.full_warned = True
+            elif e.errno not in (errno.ENOENT, errno.ENOTDIR):
+                log.error("cannot watch %s: %s", folder, e.strerror)
+            return
+        old = self.watches.get(wd)
+        if old and old[1] is not None and names is not None:
+            names = old[1] | names
+        elif old and old[1] is None:
+            names = None
+        self.watches[wd] = (folder, names)
+
+    def watch_tree(self, root, scan, old_root=None):
+        """Watch a folder and its subfolders (links are not followed). With
+        scan, remember the entropy of the files; otherwise judge them as new
+        files (a folder moved in may already contain encrypted files). If the
+        folder was renamed from old_root, its files keep their old entropy."""
+        now = time.monotonic()
+        for folder, subfolders, names in os.walk(root, onerror=lambda e: None):
+            subfolders[:] = [d for d in subfolders
+                             if not self.is_excluded(os.path.join(folder, d))]
+            if self.is_excluded(folder):
+                continue
+            self.watch(folder)
+            for name in names:
+                path = os.path.join(folder, name)
+                if scan:
+                    self.remember(path, file_entropy(path))
+                    continue
+                if old_root is not None:
+                    old = os.path.join(old_root, os.path.relpath(path, root))
+                    if old in self.removed:
+                        self.removed[path] = self.removed.pop(old)
+                self.pending[path] = now
+
+    def forget_tree(self, root, cookie):
+        """A watched folder was moved away. Its watches go (if it was only
+        renamed, IN_MOVED_TO watches it again under the new name) and the
+        entropy of its files is kept a while as removed files."""
+        prefix = root + os.sep
+        for wd, (folder, _) in list(self.watches.items()):
+            if folder == root or folder.startswith(prefix):
+                self.inotify.remove(wd)
+                del self.watches[wd]
+        now = time.monotonic()
+        for path in [p for p in self.baseline if p.startswith(prefix)]:
+            self.removed[path] = (self.baseline.pop(path), now)
+        for path in [p for p in self.pending if p.startswith(prefix)]:
+            del self.pending[path]
+        self.moved[cookie] = (root, now)
+
+    def remember(self, path, entropy):
+        if entropy is None:
+            self.baseline.pop(path, None)
+        elif path in self.baseline or len(self.baseline) < self.max_tracked:
+            self.baseline[path] = entropy
+
+    def handle_events(self):
+        for wd, mask, cookie, name in self.inotify.read():
+            if mask & IN_Q_OVERFLOW:
+                log.error("inotify queue overflow: some file events were lost")
+                continue
+            if mask & IN_IGNORED:
+                self.watches.pop(wd, None)
+                continue
+            if wd not in self.watches or not name:
+                continue
+            folder, names = self.watches[wd]
+            if names is not None and name not in names:
+                continue
+            path = os.path.join(folder, name)
+            if self.is_excluded(path):
+                continue
+            if mask & IN_ISDIR:
+                if mask & IN_MOVED_FROM:
+                    self.forget_tree(path, cookie)
+                elif mask & IN_MOVED_TO:
+                    old_root = self.moved.pop(cookie, (None, 0))[0]
+                    self.watch_tree(path, scan=False, old_root=old_root)
+                elif mask & IN_CREATE:
+                    self.watch_tree(path, scan=False)
+            elif mask & (IN_MOVED_FROM | IN_DELETE):
+                self.pending.pop(path, None)
+                old = self.baseline.pop(path, None)
+                if old is not None:
+                    self.removed[path] = (old, time.monotonic())
+            elif mask & (IN_CLOSE_WRITE | IN_MOVED_TO):
+                if path in self.baseline:
+                    self.check(path)        # a known file was rewritten
+                else:
+                    self.pending[path] = time.monotonic()
+
+    def tick(self):
+        """Judge the new files once they have settled: a ransomware usually
+        writes the encrypted copy first and deletes the original after."""
+        now = time.monotonic()
+        for path, since in list(self.pending.items()):
+            if now - since >= PENDING_DELAY:
+                del self.pending[path]
+                self.check(path)
+        self.removed = {p: v for p, v in self.removed.items() if now - v[1] < 60}
+        self.moved = {c: v for c, v in self.moved.items() if now - v[1] < 60}
+
+    def replaced(self, path):
+        """A removed file this new one probably replaces: same folder, and the
+        new name starts with the old name or has the same stem
+        (notes.txt -> notes.txt.ft, notes.txt -> notes.locked)."""
+        folder, name = os.path.split(path)
+        stem = name.split(".")[0]
+        best = None
+        for old in self.removed:
+            old_folder, old_name = os.path.split(old)
+            if old_folder == folder and (name.startswith(old_name)
+                                         or (stem and old_name.split(".")[0] == stem)):
+                if best is None or len(old) > len(best):
+                    best = old
+        return best
+
+    def check(self, path):
+        entropy = file_entropy(path)
+        if entropy is None:
+            self.remember(path, None)
+            return
+        old = self.baseline.get(path)
+        label = path
+        if old is None:
+            source = self.replaced(path)
+            if source is not None:
+                old = self.removed.pop(source)[0]
+                if source != path:          # same path: its folder was renamed
+                    label = f"{source} -> {os.path.basename(path)}"
+        if old is not None:
+            if entropy >= HIGH_ENTROPY and entropy - old >= ENTROPY_JUMP:
+                self.entropy_alert(f"{label}: entropy {old:.2f} -> {entropy:.2f} "
+                                   "bits/byte, the content now looks encrypted")
+        elif entropy >= HIGH_ENTROPY and os.path.splitext(path)[1].lower() not in COMPRESSED:
+            self.entropy_alert(f"new file {path}: entropy {entropy:.2f} bits/byte, "
+                               "looks encrypted")
+        self.remember(path, entropy)
+
+    def entropy_alert(self, message):
+        self.alert("entropy", message)
+        now = time.monotonic()
+        self.recent.append(now)
+        while now - self.recent[0] > BURST_SECONDS:
+            self.recent.popleft()
+        if len(self.recent) >= BURST_FILES:
+            self.alert("ransomware", f"{len(self.recent)} files look encrypted in less "
+                       f"than {BURST_SECONDS} s: possible ransomware activity",
+                       key="burst")
+
+    def trim(self):
+        """Free memory if the limit gets close, and remember fewer files from
+        now on (Python rarely gives freed memory back to the system)."""
+        self.removed.clear()
+        for path in list(self.baseline)[: len(self.baseline) // 2]:
+            del self.baseline[path]
+        self.max_tracked = max(len(self.baseline), 1000)
+
+
+# ---------------------------------------------------------------------------
+# Disk reads and crypto activity of every process (/proc)
+# ---------------------------------------------------------------------------
+
+class ProcessMonitor:
+    def __init__(self, alert, read_limit, cpu_limit, ignore):
+        self.alert = alert
+        self.read_limit = read_limit * 1024 * 1024      # bytes per second
+        self.cpu_limit = cpu_limit / 100                # fraction of one core
+        self.ignore = ignore                            # pids not to judge
+        self.hz = os.sysconf("SC_CLK_TCK")
+        self.state = {}                                 # (pid, start) -> data
+        self.last = time.monotonic()
+
+    @staticmethod
+    def sample(pid):
+        """(start time, name, parent, cpu ticks, bytes read from disk)."""
+        raw = read_text(f"/proc/{pid}/stat")
+        name = raw[raw.index("(") + 1:raw.rindex(")")]
+        fields = raw[raw.rindex(")") + 2:].split()
+        ppid = int(fields[1])
+        cpu = int(fields[11]) + int(fields[12])          # utime + stime
+        start = int(fields[19])
+        disk = 0
+        try:
+            for line in read_text(f"/proc/{pid}/io").splitlines():
+                if line.startswith("read_bytes:"):
+                    disk = int(line.split()[1])
+        except OSError:
+            pass                            # still judged for crypto activity
+        return start, name, ppid, cpu, disk
+
+    @staticmethod
+    def describe(pid, name):
+        try:
+            cmd = read_text(f"/proc/{pid}/cmdline")
+        except OSError:
+            cmd = ""
+        # One line, printable only: a process must not be able to write fake
+        # lines in the log through its arguments or its name.
+        cmd = printable(" ".join(cmd.replace("\0", " ").split()))[:120]
+        return f"pid {pid} ({printable(name)}){': ' + cmd if cmd else ''}"
+
+    @staticmethod
+    def crypto_library(pid):
+        try:
+            with open(f"/proc/{pid}/maps", encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    for lib in CRYPTO_LIBRARIES:
+                        if lib in line:
+                            return lib
+        except OSError:
+            pass
+        return None
+
+    def scan(self):
+        now = time.monotonic()
+        elapsed = max(now - self.last, 0.001)
+        self.last = now
+        ignored = {pid for pid in self.ignore() if pid}
+        samples = {}
+        for entry in os.listdir("/proc"):
+            if not entry.isdigit() or int(entry) in ignored:
+                continue
+            try:
+                start, name, ppid, cpu, disk = self.sample(int(entry))
+            except (OSError, ValueError, IndexError):
+                continue                    # process gone or not readable
+            samples[(int(entry), start)] = (name, ppid, cpu, disk)
+        # When a parent collects a finished child, Linux adds the child's I/O
+        # counters to the parent's: that jump is not the parent reading.
+        dead = set(self.state) - set(samples)
+        reaped = {self.state[key]["ppid"] for key in dead}
+        for key in dead:
+            del self.state[key]
+        for key, (name, ppid, cpu, disk) in samples.items():
+            pid = key[0]
+            data = self.state.get(key)
+            if data is None:
+                self.state[key] = {"cpu": cpu, "disk": disk, "ppid": ppid,
+                                   "hist": collections.deque(maxlen=WINDOW)}
+                continue
+            read = 0 if pid in reaped else disk - data["disk"]
+            data["hist"].append((read / elapsed, (cpu - data["cpu"]) / self.hz / elapsed))
+            data["cpu"], data["disk"], data["ppid"] = cpu, disk, ppid
+            if len(data["hist"]) == WINDOW:
+                self.judge(pid, name, data["hist"])
+
+    def judge(self, pid, name, hist):
+        read_rate = sum(h[0] for h in hist) / WINDOW
+        cpu = sum(h[1] for h in hist) / WINDOW
+        if read_rate >= self.read_limit:
+            self.alert("disk-read", f"{self.describe(pid, name)} reads "
+                       f"{read_rate / 1048576:.0f} MB/s from disk for {WINDOW} s "
+                       f"(limit {self.read_limit / 1048576:.0f} MB/s)",
+                       key=("read", pid))
+        if cpu >= self.cpu_limit:
+            reason = None
+            if name in CRYPTO_TOOLS:
+                reason = "crypto tool"
+            else:
+                lib = self.crypto_library(pid)
+                if lib:
+                    reason = f"uses {lib}"
+            if reason:
+                self.alert("crypto", f"{self.describe(pid, name)} {reason} at "
+                           f"{cpu * 100:.0f}% CPU for {WINDOW} s: intensive "
+                           "cryptographic activity", key=("crypto", pid))
+
+
+# ---------------------------------------------------------------------------
+# Bonus: incremental backups
+# ---------------------------------------------------------------------------
+
+def backup_home():
+    """HOME of the user who ran the program (with sudo, the real user)."""
+    user = os.environ.get("SUDO_USER")
+    if user:
+        try:
+            return pwd.getpwnam(user).pw_dir
+        except KeyError:
+            pass
+    return pwd.getpwuid(os.getuid()).pw_dir
+
+
+def run_backup(targets, root):
+    """One snapshot in root/YYYYmmdd-HHMMSS. Files unchanged since the previous
+    snapshot (same size and modification time) are hard links to it, so only
+    the changes take space: an incremental backup, like rsync --link-dest."""
+    root = os.path.realpath(root)
+    os.makedirs(root, mode=0o700, exist_ok=True)
+    for stale in os.listdir(root):      # left by a backup that was interrupted
+        if stale.endswith(".partial"):
+            shutil.rmtree(os.path.join(root, stale), ignore_errors=True)
+    previous = os.path.join(root, "latest")
+    previous = os.path.realpath(previous) if os.path.islink(previous) else None
+    name = time.strftime("%Y%m%d-%H%M%S")
+    final = os.path.join(root, name)
+    n = 1
+    while os.path.exists(final):
+        final = os.path.join(root, f"{name}-{n}")
+        n += 1
+    work = final + ".partial"
+    copied = linked = 0
+    for target in targets:
+        if os.path.isfile(target):
+            walk = [(os.path.dirname(target), [], [os.path.basename(target)])]
+        else:
+            walk = os.walk(target, onerror=lambda e: None)
+        for folder, subfolders, names in walk:
+            subfolders[:] = [d for d in subfolders
+                             if os.path.join(folder, d) != root]
+            for fname in names:
+                src = os.path.join(folder, fname)
+                try:
+                    st = os.lstat(src)
+                    if not stat.S_ISREG(st.st_mode):
+                        continue
+                    rel = src.lstrip(os.sep)
+                    dst = os.path.join(work, rel)
+                    os.makedirs(os.path.dirname(dst), exist_ok=True)
+                    old = os.path.join(previous, rel) if previous else None
+                    if old and os.path.isfile(old):
+                        ost = os.stat(old)
+                        if ost.st_size == st.st_size and ost.st_mtime_ns == st.st_mtime_ns:
+                            os.link(old, dst)
+                            linked += 1
+                            continue
+                    shutil.copy2(src, dst)
+                    os.chown(dst, st.st_uid, st.st_gid)     # as the original
+                    copied += 1
+                except OSError as e:
+                    log.error("backup: %s: %s", src, e.strerror)
+    os.makedirs(work, exist_ok=True)
+    os.rename(work, final)
+    tmp_link = os.path.join(root, ".latest")
+    if os.path.lexists(tmp_link):
+        os.remove(tmp_link)
+    os.symlink(os.path.basename(final), tmp_link)
+    os.replace(tmp_link, os.path.join(root, "latest"))
+    snapshots = sorted(d for d in os.listdir(root)
+                       if d[:8].isdigit() and not d.endswith(".partial"))
+    for old in snapshots[:-BACKUP_KEEP]:
+        shutil.rmtree(os.path.join(root, old), ignore_errors=True)
+    log.info("backup %s: %d file(s) copied, %d unchanged (hard links)",
+             final, copied, linked)
+
+
+# ---------------------------------------------------------------------------
+# Daemon
+# ---------------------------------------------------------------------------
+
+class Daemon:
+    def __init__(self, args, lock):
+        self.args = args
+        self.lock = lock             # fd of the locked PID_FILE
+        self.running = True
+        self.backup_pid = None
+        self.next_backup = None
+        self.backup_root = os.path.join(backup_home(), "backup")
+        self.trimmed_at = 0          # RSS at the last memory trim
+
+    def stop(self, signum, frame):
+        self.running = False
+
+    def run(self, inotify):
+        signal.signal(signal.SIGTERM, self.stop)
+        signal.signal(signal.SIGINT, self.stop)
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)
+        alert = Alerts()
+        excluded = [LOG_DIR, os.path.realpath(self.backup_root)]
+        log.info("started (pid %d), watching: %s", os.getpid(), " ".join(self.args.paths))
+        entropy = EntropyMonitor(inotify, self.args.paths, excluded, alert)
+        log.info("entropy of %d file(s) recorded", len(entropy.baseline))
+        procs = ProcessMonitor(alert, self.args.read_limit, self.args.cpu_limit,
+                               lambda: {os.getpid(), self.backup_pid})
+        if self.args.backup_interval:
+            log.info("incremental backups every %d s in %s",
+                     self.args.backup_interval, self.backup_root)
+            self.next_backup = time.monotonic()
+        next_scan = time.monotonic()
+        while self.running:
+            try:
+                timeout = max(0.0, next_scan - time.monotonic())
+                ready, _, _ = select.select([entropy.inotify.fd], [], [], timeout)
+                if ready:
+                    entropy.handle_events()
+                if time.monotonic() >= next_scan:
+                    next_scan = time.monotonic() + TICK
+                    entropy.tick()
+                    procs.scan()
+                    self.backups()
+                    rss = memory_rss()
+                    if rss > MEMORY_LIMIT * 0.8 and rss > self.trimmed_at:
+                        log.error("memory close to the limit: forgetting half of the "
+                                  "recorded entropies")
+                        entropy.trim()
+                        self.trimmed_at = rss
+            except InterruptedError:
+                continue
+            except MemoryError:
+                log.error("out of memory: forgetting half of the recorded entropies")
+                entropy.trim()
+            except Exception as e:   # never stop: report and go on
+                log.error("unexpected error: %s: %s", type(e).__name__, e)
+                time.sleep(TICK)
+        if self.backup_pid:          # its .partial folder is removed next time
+            os.kill(self.backup_pid, signal.SIGTERM)
+            os.waitpid(self.backup_pid, 0)
+            log.info("backup in progress interrupted")
+        log.info("stopped")
+
+    def backups(self):
+        if self.backup_pid:
+            try:
+                pid, _ = os.waitpid(self.backup_pid, os.WNOHANG)
+            except ChildProcessError:
+                pid = self.backup_pid
+            if pid:
+                self.backup_pid = None
+        if self.next_backup is None or time.monotonic() < self.next_backup:
+            return
+        self.next_backup = time.monotonic() + self.args.backup_interval
+        if self.backup_pid:
+            log.error("backup: the previous one is still running, skipped")
+            return
+        pid = os.fork()      # in a child process: the monitoring never waits
+        if pid == 0:
+            code = 0
+            try:
+                signal.signal(signal.SIGTERM, signal.SIG_DFL)
+                signal.signal(signal.SIGINT, signal.SIG_DFL)
+                os.close(self.lock)  # the lock means "the daemon is alive"
+                run_backup(self.args.paths, self.backup_root)
+            except Exception as e:
+                log.error("backup failed: %s", e)
+                code = 1
+            os._exit(code)
+        self.backup_pid = pid
+
+
+def setup_logging(foreground):
+    os.makedirs(LOG_DIR, mode=0o750, exist_ok=True)
+    handler = logging.FileHandler(LOG_FILE)
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)-5s %(message)s",
+                                           "%Y-%m-%d %H:%M:%S"))
+    log.addHandler(handler)
+    if foreground:
+        log.addHandler(logging.StreamHandler(sys.stdout))
+    log.setLevel(logging.INFO)
+
+
+def lock_pid_file():
+    """Keep PID_FILE locked while running: a second instance cannot start."""
+    fd = os.open(PID_FILE, os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        other = os.read(fd, 32).decode().strip()
+        os.close(fd)
+        raise IronDomeError(f"already running (pid {other or '?'})")
+    os.ftruncate(fd, 0)
+    os.write(fd, f"{os.getpid()}\n".encode())
+    return fd
+
+
+def daemonize():
+    """Classic double fork. The first parent waits on a pipe until the daemon
+    says it is ready (or why it failed), so errors still reach the terminal."""
+    r, w = os.pipe()
+    if os.fork() > 0:                    # the original process
+        os.close(w)
+        with os.fdopen(r) as pipe:
+            message = pipe.read()
+        if message.startswith("ok "):
+            print(f"irondome started (pid {message[3:]}), alerts in {LOG_FILE}", flush=True)
+            os._exit(0)      # _exit does not flush: hence flush=True
+        print(f"irondome: {message or 'the daemon could not start'}",
+              file=sys.stderr, flush=True)
+        os._exit(1)
+    os.close(r)
+    os.setsid()                          # new session: no controlling terminal
+    if os.fork() > 0:
+        os._exit(0)                      # the daemon is adopted by init
+    os.chdir("/")
+    os.umask(0o027)
+    set_process_name()
+    null = os.open(os.devnull, os.O_RDWR)
+    for fd in (0, 1, 2):
+        os.dup2(null, fd)
+    return w
+
+
+def set_process_name():
+    """Show "irondome" instead of "python3" in ps, top and pgrep."""
+    try:
+        libc = ctypes.CDLL(ctypes.util.find_library("c") or "libc.so.6")
+        libc.prctl(15, b"irondome", 0, 0, 0)          # PR_SET_NAME
+    except (OSError, AttributeError):
+        pass
+
+
+def stop_daemon():
+    """SIGTERM to the pid in PID_FILE, but only while the file is locked: after
+    a crash the pid may already belong to another process."""
+    try:
+        fd = os.open(PID_FILE, os.O_RDONLY)
+    except OSError:
+        raise IronDomeError("not running")
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        pid = 0              # not locked: a file left by a crash
+    except OSError:          # locked: the daemon is alive
+        text = os.read(fd, 32).decode().strip()
+        pid = int(text) if text.isdigit() else 0
+    os.close(fd)
+    if pid <= 0:
+        raise IronDomeError("not running")
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError:
+        raise IronDomeError("not running")
+    for _ in range(50):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            print("irondome stopped")
+            return
+        time.sleep(0.1)
+    raise IronDomeError(f"pid {pid} did not stop")
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(
+        prog="irondome",
+        description="Daemon that detects ransomware-like activity: disk read abuse, "
+                    f"intensive cryptography and entropy changes. Alerts in {LOG_FILE}.")
+    parser.add_argument("paths", nargs="*", metavar="PATH",
+                        help=f"files or folders to watch (default: {' '.join(DEFAULT_PATHS)})")
+    parser.add_argument("-v", "--version", action="version", version=VERSION)
+    parser.add_argument("-f", "--foreground", action="store_true",
+                        help="do not become a daemon (alerts are also printed)")
+    parser.add_argument("--stop", action="store_true", help="stop the running daemon")
+    parser.add_argument("--read-limit", type=int, default=50, metavar="MB",
+                        help="disk read alert, in MB/s per process (default 50)")
+    parser.add_argument("--cpu-limit", type=int, default=50, metavar="PCT",
+                        help="CPU %% of a process using cryptography to alert (default 50)")
+    parser.add_argument("--backup-interval", type=int, default=0, metavar="SECONDS",
+                        help="bonus: incremental backup of the paths in ~/backup "
+                             "every SECONDS (default: no backups)")
+    args = parser.parse_args()
+    for name in ("read_limit", "cpu_limit"):
+        if getattr(args, name) < 1:
+            parser.error(f"--{name.replace('_', '-')} must be at least 1")
+    if args.backup_interval < 0:
+        parser.error("--backup-interval must be positive")
+    if args.backup_interval and args.backup_interval < 5:
+        parser.error("--backup-interval must be at least 5 seconds")
+    return args
+
+
+def main():
+    args = parse_args()
+    if os.geteuid() != 0:
+        print("irondome: must be run as root", file=sys.stderr)
+        sys.exit(1)
+    try:
+        if args.stop:
+            stop_daemon()
+            return
+        paths = args.paths or DEFAULT_PATHS
+        missing = [p for p in paths if not os.path.exists(p)]
+        if missing:
+            raise IronDomeError(f"no such file or folder: {' '.join(missing)}")
+        args.paths = [os.path.realpath(p) for p in paths]
+        pipe = None if args.foreground else daemonize()
+        if pipe is None:
+            set_process_name()
+        try:
+            resource.setrlimit(resource.RLIMIT_AS, (MEMORY_LIMIT, MEMORY_LIMIT))
+            setup_logging(args.foreground)
+            lock = lock_pid_file()
+            inotify = Inotify()      # fails if fs.inotify.max_user_instances is reached
+        except Exception as e:
+            if pipe is None:
+                raise
+            os.write(pipe, str(e).encode())
+            os._exit(1)
+        if pipe is not None:
+            os.write(pipe, f"ok {os.getpid()}".encode())
+            os.close(pipe)
+        try:
+            Daemon(args, lock).run(inotify)
+        finally:
+            os.close(lock)
+            try:
+                os.remove(PID_FILE)
+            except OSError:
+                pass
+    except IronDomeError as e:
+        print(f"irondome: {e}", file=sys.stderr)
+        sys.exit(1)
+    except KeyboardInterrupt:
+        sys.exit(130)
+
+
+if __name__ == "__main__":
+    main()

@@ -47,7 +47,7 @@ read the disassembly and verify the bonus patches.
 ```sh
 make shell                              # a shell inside the container
 cat level1/password | ./binary/level1   # try the submitted password
-make patch                              # write bonus/patched/*
+make patch                              # write bonus/patched/* inside the container
 ```
 
 ## Stop

@@ -89,7 +89,7 @@ diccionario.
 **`section()` y `row()`**: solo imprimen títulos y filas alineadas
 (`{key:<28}` = alineado a la izquierda en 28 caracteres).
 
-## 4. `file_info(path)`: metadatos del sistema de archivos (líneas 60-77)
+## 4. `file_info(path)`: metadatos del sistema de archivos (líneas 60-71)
 
 `os.stat(path)` devuelve la información que guarda el **sistema de archivos**
 (no está dentro de la imagen):
@@ -99,19 +99,13 @@ diccionario.
 | `st_size` | Tamaño en bytes |
 | `st_mtime` | Última modificación del contenido |
 | `st_atime` | Último acceso (lectura) |
-| `st_ctime` | **Depende del sistema** (ver abajo) |
+| `st_ctime` | Último cambio de los metadatos del archivo (ver abajo) |
 | `st_mode & 0o777` | Permisos (`0o644` = rw-r--r--) |
 
-**La fecha de creación**, que pide el enunciado, es delicada:
-- En **macOS** y en **Windows con Python 3.12+** existe `st_birthtime`: la
-  fecha real de creación.
-- En **Windows** (versiones anteriores) `st_ctime` es la fecha de creación.
-- En **Linux** `st_ctime` **no** es la creación: es el último cambio de
-  metadatos del archivo (permisos, nombre...). Por eso ahí se muestra como
-  `Metadata changed`, para no mentir.
-
-`getattr(st, "st_birthtime", None)` intenta leer el atributo y devuelve
-`None` si no existe en este sistema, en lugar de dar error.
+**La fecha de creación**, que pide el enunciado, es delicada: en **Linux**
+`st_ctime` **no** es la creación, es el último cambio de los metadatos del
+archivo (permisos, nombre...). Por eso se muestra como `Metadata changed`,
+para no mentir.
 
 > **Pregunta típica:** "¿Por qué en Linux no sale `Created`?"
 > Porque `os.stat` en Linux no da la fecha de creación de forma portable:
@@ -120,7 +114,7 @@ diccionario.
 > Además, la fecha en que se hizo la **foto** está en el EXIF
 > (`DateTimeOriginal`), que sí se muestra.
 
-## 5. `image_info(img)`: propiedades y metadatos del formato (líneas 80-94)
+## 5. `image_info(img)`: propiedades y metadatos del formato (líneas 74-88)
 
 - `img.format`: formato **real** detectado por el contenido (JPEG, PNG...),
   no por la extensión.
@@ -139,7 +133,7 @@ que no son EXIF:
 Se excluye `exif` (se muestra aparte, decodificado) y el perfil ICC se resume
 como `<N bytes>` porque es binario.
 
-## 6. `exif_info(img)`: el EXIF (líneas 97-121)
+## 6. `exif_info(img)`: el EXIF (líneas 91-115)
 
 ```python
 exif = img.getexif()
@@ -167,7 +161,7 @@ GIF y BMP, que no tienen EXIF, o en una imagen ya anonimizada).
 
 # Anonimización (`-a`)
 
-## 7. Idea general (líneas 124-131)
+## 7. Idea general (líneas 118-125)
 
 No se usa Pillow para "abrir y volver a guardar" la imagen, porque:
 - En **JPEG** volver a guardar = **recomprimir** = perder calidad.
@@ -183,7 +177,7 @@ dicen ser.
 
 Todas las funciones `strip_*` devuelven lo mismo: `(bytes_limpios, lista_de_lo_borrado)`.
 
-## 8. `strip_jpeg(data)` (líneas 134-197)
+## 8. `strip_jpeg(data)` (líneas 128-193)
 
 **Estructura de un JPEG:** una secuencia de **segmentos**:
 
@@ -219,7 +213,8 @@ primero), `H` = entero sin signo de 2 bytes.
    Los `FF` repetidos son relleno permitido por el estándar y se saltan.
 3. `D9` (fin) → se escribe y se termina.
 4. `D0`-`D7` y `01` son marcadores **sin longitud**: se copian tal cual.
-5. Se lee la longitud y se separa el segmento.
+5. Se lee la longitud y se separa el segmento. Si el segmento no cabe en lo que
+   queda de archivo, está truncado: error, y el original no se toca.
 6. **`DA` (SOS)**: lo que viene después son los datos comprimidos, que pueden
    contener bytes `FF` que **no** son marcadores. Por eso no se intenta seguir
    parseando: se copia todo hasta el final.
@@ -227,7 +222,7 @@ primero), `H` = entero sin signo de 2 bytes.
    apunta en `removed` con un nombre legible (`APP1 Exif`, `APP1 XMP`,
    `APP2 ICC_PROFILE`, `COM (comment)`) y su tamaño.
 
-## 9. `strip_png(data)` (líneas 200-233)
+## 9. `strip_png(data)` (líneas 196-229)
 
 **Estructura de un PNG:** una firma fija y luego **chunks**:
 
@@ -264,7 +259,7 @@ Si es **minúscula**, es **auxiliar** (opcional). Se queda solo si está en
 Se usa una **lista blanca** (se queda solo lo que se conoce como seguro) en
 lugar de una lista negra: un chunk de metadatos nuevo o raro se borra igual.
 
-## 10. `strip_gif(data)` (líneas 236-292)
+## 10. `strip_gif(data)` (líneas 232-288)
 
 **Estructura de un GIF:**
 ```
@@ -294,7 +289,7 @@ Qué se hace con cada bloque:
 | `21 FF` + otro | **Extensión de aplicación** (XMP, datos de programas) | **No** |
 | `3B` | Fin | Sí |
 
-## 11. `strip_bmp(data)` (líneas 295-307)
+## 11. `strip_bmp(data)` (líneas 291-303)
 
 BMP **no tiene** EXIF ni campos de texto. Lo único extra que puede llevar es un
 perfil de color ICC (en la versión 5 de su cabecera). Aquí sí se usa Pillow
@@ -304,7 +299,7 @@ guardarla no pierde calidad, y Pillow escribe una cabecera simple sin perfil.
 `BytesIO` es un "archivo en memoria": permite abrir y guardar con Pillow sin
 tocar el disco.
 
-## 12. `STRIPPERS` y `anonymize(path)` (líneas 310-347)
+## 12. `STRIPPERS` y `anonymize(path)` (líneas 306-346)
 
 ```python
 STRIPPERS = {
@@ -321,7 +316,8 @@ formato **real**, aunque el archivo tenga la extensión equivocada.
 `anonymize`:
 1. Lee el archivo entero en binario.
 2. Elige la función por el *magic number* (si no coincide ninguno →
-   `unknown image format`).
+   `unknown image format`). Si el archivo se acaba a mitad de un bloque
+   (`IndexError`), el error es `truncated image`.
 3. Si no se ha borrado nada, **no toca el archivo** (no cambia ni la fecha de
    modificación).
 4. **Escritura segura**:
@@ -343,7 +339,7 @@ formato **real**, aunque el archivo tenga la extensión equivocada.
 > de la imagen. Y si la foto estaba girada mediante la etiqueta EXIF
 > `Orientation`, al borrar el EXIF puede verse de lado.
 
-## 13. `scorpion(path, anonymize_file)` (líneas 350-372)
+## 13. `scorpion(path, anonymize_file)` (líneas 349-371)
 
 Para cada archivo:
 1. Imprime una cabecera con el nombre.
@@ -358,7 +354,7 @@ Devuelve `True` o `False` para saber al final si algo ha fallado.
 `with Image.open(path) as img:` cierra el archivo automáticamente al terminar,
 aunque haya un error.
 
-## 14. `main()` (líneas 375-390)
+## 14. `main()` (líneas 374-389)
 
 - `-a` / `--anonymize`: booleano.
 - `files` con `nargs="+"`: **uno o más** archivos. Sin ninguno, `argparse`
@@ -384,3 +380,26 @@ aunque haya un error.
 | ¿Lista blanca o negra? | Blanca: solo se conserva lo necesario para ver la imagen. Lo desconocido se borra. |
 | ¿Por qué un archivo temporal? | Para que el original nunca quede a medio escribir si algo falla. |
 | ¿Dónde está la fecha de creación? | En el sistema de archivos (`os.stat`), y la de la foto en el EXIF (`DateTimeOriginal`). En Linux `st_ctime` no es la creación. |
+
+---
+
+## Para qué sirve en el mundo real
+
+**Caso de uso.** Los metadatos (EXIF con GPS y modelo de cámara, autor,
+software, fechas, rutas...) filtran información sensible sin que te des cuenta.
+**Leerlos** es forense / OSINT; **borrarlos** es higiene de privacidad antes de
+publicar un archivo.
+
+**Quién la usa.** Investigadores forenses, analistas OSINT, periodistas y, en
+realidad, cualquiera que publique fotos o documentos.
+
+**Casos reales.** La geolocalización de fotos filtradas a partir del GPS del
+EXIF (el caso de John McAfee, localizado por una foto); fugas de rutas internas
+y nombres de usuario en PDFs y documentos de Office.
+
+**Dónde SÍ y dónde NO.** Sí: limpiar tus propios archivos antes de subirlos, o
+analizar material en una investigación autorizada. No: usar los metadatos de
+fotos ajenas para rastrear o perfilar a personas.
+
+**Por qué importa aprenderlo.** Ves el doble filo: qué revelan tus ficheros a
+cualquiera que sepa mirar, y cómo auditarlo y neutralizarlo.

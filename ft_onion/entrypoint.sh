@@ -40,6 +40,16 @@ SSHD_PID=$!
 tor -f /etc/tor/torrc &
 TOR_PID=$!
 
+# "docker stop" sends SIGTERM to this script (PID 1). As PID 1, bash ignores
+# it unless there is a trap, and Docker kills everything 10 s later. Stop the
+# three services cleanly instead.
+stop() {
+    kill -TERM "$NGINX_PID" "$SSHD_PID" "$TOR_PID" 2>/dev/null || true
+    wait "$NGINX_PID" "$SSHD_PID" "$TOR_PID" 2>/dev/null || true
+    exit 0
+}
+trap stop TERM INT
+
 # --- 3. publish the .onion address -------------------------------------------
 (
     for _ in $(seq 120); do

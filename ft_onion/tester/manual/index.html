@@ -37,8 +37,9 @@
     </div>
     <div class="onion-addr"><div>Address: <span id="addr">waiting for the hidden service…</span></div>
       <button class="btn" type="button" id="copy-addr" disabled>Copy</button></div>
-    <p class="hero-note">Right after <code>make up</code> both Tor processes need about a minute
-       to connect. This panel updates by itself.</p>
+    <p class="hero-note">After <code>make up</code> (or a restart) the hidden service can take a
+       few minutes (up to about 4) to be reachable: Tor has to connect and publish it. Wait until the three
+       lights are green before running the checks. This panel updates by itself.</p>
   </div>
 
   <div class="diagram"><span class="m">this machine                                   Tor network                      ft_onion container</span>
@@ -101,9 +102,9 @@ manual  ── localhost:8080 ─┘  (Tor client) ══ 3 relays ══ rendez
       <div class="check" data-id="ssh_cipher"><div class="check-head"><span class="res">not run</span><div class="what"><b>Weak cipher (aes128-cbc)</b><small>Expected: refused, no matching cipher</small></div><button class="btn" type="button">Run</button></div><pre hidden></pre></div>
       <div class="check" data-id="ssh_kex"><div class="check-head"><span class="res">not run</span><div class="what"><b>Old key exchange (diffie-hellman-group14)</b><small>Expected: refused, no matching key exchange method</small></div><button class="btn" type="button">Run</button></div><pre hidden></pre></div>
     </div>
-    <div class="note warn"><strong>Note:</strong> the first check after a start can take up to a
-       minute while Tor builds the circuits to the hidden service. The next ones take a few
-       seconds.</div>
+    <div class="note warn"><strong>Note:</strong> run the checks once <em>Hidden service</em> says
+       <em>reachable through Tor</em> at the top of the page. Before that, Tor may still know only
+       the descriptor of the previous start and the HTTP checks can fail.</div>
   </section>
 
   <!-- ================================================================== -->
@@ -206,6 +207,11 @@ manual  ── localhost:8080 ─┘  (Tor client) ══ 3 relays ══ rendez
        appears as <code>127.0.0.1</code>, so banning by IP would ban everybody. The limits per
        connection (<code>MaxAuthTries</code>, <code>MaxStartups</code>) and key-only login are what
        protects the service, plus <code>HiddenServiceMaxStreams</code> in <code>torrc</code>.</div>
+    <div class="note info"><strong>About MACs:</strong> the three allowed ciphers are AEAD
+       (<code>chacha20-poly1305</code>, <code>aes-gcm</code>): they authenticate the data themselves
+       and the separate MAC is never used (<code>ssh -v</code> shows <code>MAC: &lt;implicit&gt;</code>).
+       So <code>ssh -m hmac-sha1</code> still connects, with an AEAD cipher: it is not a weak MAC
+       being accepted. The <code>MACs</code> line only matters if a non-AEAD cipher were allowed.</div>
   </section>
 
   <!-- ================================================================== -->
@@ -265,8 +271,9 @@ manual  ── localhost:8080 ─┘  (Tor client) ══ 3 relays ══ rendez
       const torOk = s.tor_percent === 100;
       $("l-tor").className = "light " + (torOk ? "ok" : "wait");
       $("s-tor").textContent = torOk ? "connected" : `${s.tor_percent}% · ${s.tor_message}`;
-      $("l-onion").className = "light " + (s.onion ? "ok" : "wait");
-      $("s-onion").textContent = s.onion ? "address published" : "starting";
+      $("l-onion").className = "light " + (s.reachable ? "ok" : "wait");
+      $("s-onion").textContent = s.reachable ? "reachable through Tor"
+        : s.onion ? "address known, waiting for Tor to reach it…" : "starting";
       $("l-key").className = "light " + (s.key ? "ok" : "wait");
       $("s-key").textContent = s.key ? "ready" : "not created yet";
       if (s.onion && s.onion !== onion) {

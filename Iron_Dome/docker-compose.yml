@@ -1,0 +1,17 @@
+services:
+  irondome:
+    build: .
+    image: irondome
+    container_name: irondome
+    hostname: irondome
+    # tini as PID 1: it adopts the daemon and "docker stop" is immediate
+    init: true
+    # Reading /proc/<pid>/io and /proc/<pid>/maps of processes of other users
+    cap_add: [SYS_PTRACE]
+    network_mode: none
+    volumes:
+      # A real disk (ext4 in the Docker VM): direct reads are counted there
+      - data:/data
+
+volumes:
+  data:

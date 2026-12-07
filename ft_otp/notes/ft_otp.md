@@ -3,15 +3,22 @@
 Programa: [`ft_otp`](../ft_otp). Guarda una clave secreta cifrada (`-g`) y, a
 partir de ella, genera una contraseña de 6 dígitos que cambia cada 30 segundos
 (`-k`). Son los mismos códigos que dan Google Authenticator y apps parecidas.
+El **bonus** `-q` muestra además un código QR para dar de alta la clave en esas
+apps (sección 9).
 
 ## Visión general
 
 ```
-main()                      lee las opciones: -g KEY  o  -k FILE (una de las dos)
+main()                      lee las opciones: -g KEY | -k FILE | -q [KEY] (una)
  ├─ -g → save_key()
  │       ├─ read_hex_key()  lee la clave (de un archivo o del argumento) y la valida
- │       ├─ master_key()    obtiene (o crea) la clave maestra de cifrado
- │       └─ write_private() escribe ft_otp.key cifrado, con permisos 600
+ │       └─ store_hex_key() la cifra y escribe ft_otp.key con permisos 600
+ │           ├─ master_key()    obtiene (o crea) la clave maestra de cifrado
+ │           └─ write_private() escritura atómica con permisos 600
+ ├─ -q → qr_command()       (bonus) genera o lee la semilla, la guarda y...
+ │       ├─ generate_seed() crea una semilla aleatoria si no se pasa KEY
+ │       ├─ otpauth_uri()   compone la URI otpauth:// (secreto en Base32)
+ │       └─ print_qr()      la dibuja como QR en la terminal
  └─ -k → load_key()         lee ft_otp.key y lo descifra
          └─ totp()          tiempo → contador
              └─ hotp()      contador → HMAC-SHA1 → truncado → 6 dígitos
@@ -37,10 +44,12 @@ El enunciado pide **TOTP usando HOTP**: eso es justo lo que hace el programa.
 
 ---
 
-## 1. Cabecera e imports (líneas 1-18)
+## 1. Cabecera e imports (líneas 1-24)
 
 El *shebang* `#!/usr/bin/env python3` hace que `./ft_otp` se ejecute
-directamente (como en Arachnida: sin extensión y con `chmod +x`).
+directamente (como en Arachnida: sin extensión y con `chmod +x`). Con el entorno
+virtual activado (`source .venv/bin/activate`), usa el Python de `.venv`, que
+tiene `cryptography` instalado.
 
 | Import | Para qué |
 |---|---|
@@ -51,7 +60,9 @@ directamente (como en Arachnida: sin extensión y con `chmod +x`).
 | `struct` | Convertir entre números y bytes |
 | `sys` | Errores por `stderr` y código de salida |
 | `time` | La hora del sistema (el enunciado dice que se debe usar) |
-| `cryptography.fernet` | **Única librería externa**: cifrar `ft_otp.key` |
+| `base64`, `secrets`, `io`, `urllib.parse` | Solo para el bonus `-q`: Base32 del secreto, semilla aleatoria, salida UTF-8, codificar la URI |
+| `cryptography.fernet` | Librería externa: cifrar `ft_otp.key` |
+| `qrcode` (import perezoso) | Librería externa **solo del bonus**: dibujar el QR |
 
 > **Pregunta típica:** "¿Usas una librería de TOTP?"
 > No. `hmac` y `hashlib` solo calculan HMAC-SHA1, que es un ingrediente.
@@ -60,7 +71,7 @@ directamente (como en Arachnida: sin extensión y con `chmod +x`).
 > permite librerías que "faciliten la implementación" mientras no hagan el
 > trabajo sucio: por ejemplo `pyotp` estaría prohibida.
 
-## 2. Constantes (líneas 20-28)
+## 2. Constantes (líneas 26-35)
 
 ```python
 KEY_FILE = "ft_otp.key"
@@ -81,7 +92,7 @@ MASTER_FILE = os.path.join(MASTER_DIR, "master.key")
 (clave mal formada, archivo inválido...). Así `main()` los muestra como un
 mensaje limpio en lugar de un *traceback*.
 
-## 3. `hotp(key, counter)`: el algoritmo (líneas 39-49)
+## 3. `hotp(key, counter)`: el algoritmo (líneas 46-56)
 
 Es el corazón del proyecto: la sección 5.3 del RFC 4226, paso a paso.
 
@@ -125,7 +136,7 @@ return str(code % 10 ** digits).zfill(digits)
 > verdad (con la misma clave y la misma hora sale lo mismo, y eso es lo que
 > permite comprobarla), pero es **impredecible** sin la clave.
 
-## 4. `totp(key, now)` (líneas 52-57)
+## 4. `totp(key, now)` (líneas 59-68)
 
 ```python
 return hotp(key, int(now // TIME_STEP))
@@ -143,7 +154,7 @@ return hotp(key, int(now // TIME_STEP))
 > (por NTP). Los servidores reales suelen aceptar también la ventana anterior y
 > la siguiente para tolerar pequeños desfases.
 
-## 5. `read_hex_key(arg)`: leer y validar la clave (líneas 64-79)
+## 5. `read_hex_key(arg)`: leer y validar la clave (líneas 71-86)
 
 1. **¿Archivo o clave?** Si `arg` es un archivo que existe, se lee. Si no,
    se toma el propio argumento como clave. Así funcionan las dos formas:
@@ -163,7 +174,7 @@ return hotp(key, int(now // TIME_STEP))
 > (`ff` = 255). 64 caracteres hex = **32 bytes = 256 bits**. Para la clave real
 > del HMAC se convierten de nuevo a bytes con `bytes.fromhex()`.
 
-## 6. Guardar la clave de forma segura (líneas 82-108)
+## 6. Guardar la clave de forma segura (líneas 89-121)
 
 El enunciado pide que `ft_otp.key` esté **cifrado**. Problema clásico: para
 descifrarlo, el programa necesita otra clave, y esa clave hay que guardarla en
@@ -179,7 +190,7 @@ algún sitio.
 Resultado: si alguien se lleva `ft_otp.key` (lo sube a git, lo copia...), no
 le sirve de nada sin la clave maestra.
 
-**`write_private(path, data)`** (82-87)
+**`write_private(path, data)`** (89-95)
 ```python
 fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
 ```
@@ -188,7 +199,7 @@ después `chmod`, habría un instante en que el archivo existiría con los
 permisos por defecto (normalmente legible por todos). El `os.chmod` final
 corrige los permisos si el archivo ya existía de antes con otros.
 
-**`master_key(create)`** (90-101)
+**`master_key(create)`** (97-108)
 - Si existe `master.key`, la lee.
 - Si no existe y estamos en `-g` (`create=True`): crea la carpeta y una clave
   aleatoria con `Fernet.generate_key()` (32 bytes aleatorios del generador
@@ -196,8 +207,11 @@ corrige los permisos si el archivo ya existía de antes con otros.
 - Si no existe y estamos en `-k`: error, porque sin ella no se puede
   descifrar nada.
 
-**`save_key(arg)`** (104-108): valida la clave, la cifra con Fernet y escribe
-`ft_otp.key`.
+**`store_hex_key(hex_key)`** (111-115) y **`save_key(arg)`** (117-121):
+`store_hex_key` cifra la clave con Fernet y escribe `ft_otp.key`; `save_key`
+valida el argumento con `read_hex_key`, llama a `store_hex_key` e imprime el
+mensaje de confirmación. Se separan porque el bonus `-q` también necesita
+guardar la clave (reutiliza `store_hex_key` sin repetir el mensaje).
 
 **¿Qué es Fernet?** Un formato de la librería `cryptography` que combina:
 - **AES-128 en modo CBC** para cifrar (con un IV aleatorio: cifrar dos veces lo
@@ -216,7 +230,7 @@ y la fecha, en base64.
 > ejemplo del enunciado usa `-k` sin pedir nada. Es el mismo compromiso que
 > hacen las apps de autenticación al guardar sus claves en el móvil.
 
-## 7. `load_key(path)` (líneas 111-122)
+## 7. `load_key(path)` (líneas 180-196)
 
 1. Lee el archivo. Si no existe o no se puede leer → `cannot read ...`.
 2. Lo descifra con la clave maestra. Fernet lanza `InvalidToken` si:
@@ -228,7 +242,7 @@ y la fecha, en base64.
    En los tres casos se muestra el mismo error: "not a valid key file".
 3. Convierte la clave hex en bytes (`bytes.fromhex`) para el HMAC.
 
-## 8. `main()` (líneas 129-153)
+## 8. `main()` (líneas 198-224)
 
 ```python
 parser = argparse.ArgumentParser(prog=sys.argv[0], ...)
@@ -237,13 +251,48 @@ group = parser.add_mutually_exclusive_group(required=True)
 - `prog=sys.argv[0]`: el nombre con el que se ha lanzado el programa. Así los
   errores salen como `./ft_otp: error: ...`, igual que en el ejemplo del
   enunciado.
-- **Grupo mutuamente excluyente y obligatorio**: hay que poner `-g` **o**
-  `-k`, nunca los dos ni ninguno. `argparse` muestra el error solo.
+- **Grupo mutuamente excluyente y obligatorio**: hay que poner `-g`, `-k`
+  **o** `-q`, nunca más de uno ni ninguno. `argparse` muestra el error solo.
+  `-q` usa `nargs="?"` con `const=""`: si se pone `-q` sin valor, se genera una
+  semilla aleatoria; con valor, se usa esa clave.
 - Los errores propios (`OTPError`) y del sistema (`OSError`: sin permisos,
   disco lleno...) se muestran con el mismo formato, y el programa sale con
   código **1**. Los errores de opciones de `argparse` salen con código **2**.
 - El código de `-k` se imprime **solo** por `stdout`; los errores van por
   `stderr`. Así `./ft_otp -k ft_otp.key` se puede usar en scripts.
+
+## 9. Bonus: código QR (`-q`, líneas 127-196)
+
+El enunciado propone como bonus *"la creación de un código QR con generación de
+la semilla"*. Con `./ft_otp -q`:
+
+1. **`generate_seed()`** (127-130): si no se pasa clave, crea una semilla
+   aleatoria de 64 caracteres hex con `secrets.token_hex(32)` (generador
+   criptográficamente seguro, los mismos 256 bits que exige `-g`). Si se pasa
+   `KEY`, se valida con `read_hex_key` igual que en `-g`.
+2. **`store_hex_key()`**: guarda la clave cifrada en `ft_otp.key`, así que
+   después `-k ft_otp.key` genera los códigos de esa misma semilla.
+3. **`otpauth_uri()`** (132-139): compone la URI estándar *Key Uri Format*:
+   ```
+   otpauth://totp/ft_otp:usuario?secret=BASE32&issuer=ft_otp&algorithm=SHA1&digits=6&period=30
+   ```
+   El secreto viaja en **Base32** (`base64.b32encode`), que es lo que leen
+   Google Authenticator, Authy, etc. (no en hex). Los parámetros
+   `algorithm=SHA1&digits=6&period=30` son justo los valores del programa, así
+   que la app calcula **los mismos códigos** que `-k`.
+4. **`print_qr()`** (142-164): dibuja la URI como QR en la terminal con la
+   librería `qrcode` (import perezoso: solo hace falta para el bonus). Los
+   caracteres de bloque son UTF-8, así que se escriben envolviendo
+   `sys.stdout.buffer` en un `TextIOWrapper` utf-8 (una consola en cp1252
+   fallaría). Con `fit=True` el QR se ajusta al tamaño mínimo necesario.
+
+> **¿Por qué Base32 y no hex?** El *Key Uri Format* (el estándar de facto de
+> Google) define el secreto en Base32 sin relleno. La semilla es la misma; solo
+> cambia la codificación con que se escribe en la URI.
+
+> **Comprobación:** el secreto Base32 de la URI, decodificado, es byte a byte
+> la semilla guardada; y el OTP de `-k` coincide con el que muestra la app tras
+> escanear el QR (y con `oathtool`).
 
 ---
 
@@ -274,3 +323,25 @@ group = parser.add_mutually_exclusive_group(required=True)
 | ¿Por qué 64 caracteres mínimo? | 64 hex = 32 bytes = 256 bits de clave: imposible de adivinar por fuerza bruta. |
 | ¿Por qué la longitud tiene que ser par? | Cada byte son 2 caracteres hex. |
 | ¿Usas librerías de TOTP? | No. Solo `hmac`/`hashlib` (HMAC-SHA1), `time` (hora) y `cryptography` (cifrar el archivo). |
+| ¿Qué hace el bonus `-q`? | Genera (o acepta) la semilla, la guarda cifrada y muestra un QR `otpauth://` para darla de alta en una app de autenticación. |
+| ¿Por qué el QR lleva el secreto en Base32? | Es lo que exige el *Key Uri Format*; la semilla es la misma, solo cambia la codificación. |
+
+---
+
+## Para qué sirve en el mundo real
+
+**Caso de uso.** Es el **segundo factor (2FA / MFA)** de un inicio de sesión:
+exactamente lo que hay detrás de Google Authenticator, Authy o 1Password. La
+contraseña (algo que sabes) se combina con un código que cambia cada 30 s (algo
+que tienes: la semilla en tu móvil).
+
+**Quién la usa.** Desarrolladores que implementan autenticación y equipos de
+seguridad que despliegan MFA en una organización.
+
+**Dónde se usa.** Proteger cuentas sensibles: paneles de administración, VPN,
+SSH, banca, correo. Si roban tu contraseña, sin el OTP no entran.
+
+**Por qué importa aprenderlo.** Entiendes por qué MFA frena el robo de
+credenciales, el modelo de **secreto compartido + tiempo**, y también sus
+límites: el *phishing* de OTP en tiempo real, el robo de la semilla, y la
+necesidad de que los relojes estén sincronizados.
