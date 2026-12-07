@@ -45,12 +45,14 @@
        with <code>-k</code> as often as needed.</p>
 
     <div class="cmd"><pre><span class="p">$ </span>./ft_otp -g KEY       <span class="c"># save the key, encrypted, in ft_otp.key</span>
-<span class="p">$ </span>./ft_otp -k FILE      <span class="c"># print the password for the current time</span></pre></div>
+<span class="p">$ </span>./ft_otp -k FILE      <span class="c"># print the password for the current time</span>
+<span class="p">$ </span>./ft_otp -q [KEY]     <span class="c"># bonus: save a key (random if omitted) and show a QR</span></pre></div>
 
     <div class="table-wrap"><table>
       <tr><th>Option</th><th>Argument</th><th>What it does</th></tr>
       <tr><td><code>-g</code></td><td>A file containing the key, or the key itself</td><td>Checks that the key has at least 64 hexadecimal characters and saves it encrypted in <code>ft_otp.key</code>, in the current folder.</td></tr>
       <tr><td><code>-k</code></td><td>The encrypted key file (<code>ft_otp.key</code>)</td><td>Decrypts the key and prints the 6-digit password for the current 30-second window.</td></tr>
+      <tr><td><code>-q</code></td><td>Optional: a key or key file (random if omitted)</td><td><span class="tag yes">bonus</span> Saves the key like <code>-g</code> and prints a QR code to enroll it in an authenticator app.</td></tr>
       <tr><td><code>-h</code></td><td></td><td>Show the help.</td></tr>
     </table></div>
 
@@ -72,6 +74,17 @@ Key was successfully saved in ft_otp.key.
        -hex 32</code> gives 32 random bytes written as 64 hexadecimal characters;
        <code>tr -d '\n'</code> removes the final newline so <code>wc -c</code> counts exactly 64
        (ft_otp accepts the key with or without it).</p>
+
+    <h3>Bonus: enroll in an authenticator app (<code>-q</code>)</h3>
+    <p><code>-q</code> saves a key — generated at random if you omit it — and prints a QR code
+       in the terminal. Scan it with Google Authenticator, Authy, 1Password, etc. and the app
+       will then show the same codes as <code>./ft_otp -k ft_otp.key</code>.</p>
+    <div class="cmd"><pre><span class="p">$ </span>./ft_otp -q                 <span class="c"># random seed, saved in ft_otp.key, then a QR</span>
+<span class="p">$ </span>./ft_otp -q manual/samples/key.hex   <span class="c"># use your own key instead of a random one</span></pre></div>
+    <p>The QR encodes a standard <code>otpauth://</code> URI, with the secret in Base32 and the
+       same parameters as the program (SHA-1, 6 digits, 30&nbsp;s), so any authenticator app
+       stays in sync with <code>-k</code>. It needs the <code>qrcode</code> package from
+       <code>requirements.txt</code>.</p>
   </section>
 
   <!-- ================================================================== -->
@@ -115,7 +128,7 @@ Key was successfully saved in ft_otp.key.
     </table></div>
 
     <h3>Wrong use of the options</h3>
-    <div class="cmd"><pre><span class="p">$ </span>./ft_otp                                  <span class="c"># error: one of the arguments -g -k is required</span>
+    <div class="cmd"><pre><span class="p">$ </span>./ft_otp                                  <span class="c"># error: one of the arguments -g -k -q is required</span>
 <span class="p">$ </span>./ft_otp -g manual/samples/key.hex -k ft_otp.key   <span class="c"># error: -k not allowed with -g</span>
 <span class="p">$ </span>./ft_otp -k                               <span class="c"># error: -k expects one argument</span></pre></div>
   </section>
@@ -232,6 +245,7 @@ Key was successfully saved in ft_otp.key.
         <li><label><input type="checkbox"><span>The password changes over time (after <code>sleep 60</code> it is different).</span></label></li>
         <li><label><input type="checkbox"><span>Uses the HOTP algorithm (RFC 4226): see section 4.</span></label></li>
         <li><label><input type="checkbox"><span>Errors are handled: missing file, key in clear, modified file, wrong options.</span></label></li>
+        <li><label><input type="checkbox"><span>Bonus: <code>-q</code> saves a key (random if omitted) and prints a QR that enrolls it in an authenticator app.</span></label></li>
       </ul>
     </div>
   </section>
