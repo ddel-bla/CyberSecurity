@@ -1,4 +1,4 @@
-# ft_onion: cómo funciona, archivo por archivo
+# ft_onion: cómo funciona (lo importante a entender)
 
 Una página estática servida por **Nginx** como **servicio oculto de Tor**
 (dirección `.onion`), con **HTTP en el puerto 80** y **SSH en el 4242**, sin
@@ -6,7 +6,7 @@ abrir puertos ni tocar el firewall. Bonus hecho: **SSH fortificado**.
 
 ---
 
-## 0. Conceptos (lo primero que te preguntarán)
+## 0. Conceptos (lo primero que hay que entender)
 
 ### Qué es Tor
 Una red de miles de servidores voluntarios (**relays**). Tu tráfico no va
@@ -68,7 +68,7 @@ Tor**, no el DNS normal (que no conoce `.onion`):
 ## 1. Arquitectura del proyecto
 
 ```
-            máquina del evaluador                 red Tor                 contenedor ft_onion
+            máquina del tester                 red Tor                 contenedor ft_onion
 navegador ─ localhost:8081 ─┐
 navegador ─ SOCKS :9050 ────┤ tester                                       tor ─► nginx 127.0.0.1:80
 manual    ─ localhost:8080 ─┘ (cliente Tor) ══ 3 relays ═ rdv ═ 3 relays ══  └─► sshd  127.0.0.1:4242
@@ -77,7 +77,7 @@ manual    ─ localhost:8080 ─┘ (cliente Tor) ══ 3 relays ═ rdv ═ 3 
 - **`ft_onion`** (el proyecto): Nginx + OpenSSH + Tor en un contenedor.
   **Ningún puerto publicado.** Nginx y sshd escuchan solo en `127.0.0.1`: solo
   el Tor de su propio contenedor puede hablar con ellos.
-- **`ft_onion_tester`** (la herramienta del evaluador): un cliente Tor, el
+- **`ft_onion_tester`** (la herramienta de pruebas): un cliente Tor, el
   manual con comprobaciones en directo, la pasarela al `.onion`, y curl/ssh
   configurados para ir por Tor. Sustituye a "instalar Tor Browser".
 - **Redes Docker separadas** (`onion_net` y `tester_net`): los contenedores
@@ -86,7 +86,7 @@ manual    ─ localhost:8080 ─┘ (cliente Tor) ══ 3 relays ═ rdv ═ 3 
 - **Volúmenes**:
   - `onion_data`: claves del servicio oculto y clave de host SSH. Por eso la
     dirección `.onion` **no cambia** al reiniciar o reconstruir.
-  - `shared`: la dirección `.onion` y el par de claves del evaluador, en solo
+  - `shared`: la dirección `.onion` y el par de claves del tester, en solo
     lectura para el tester. **Solo sirve para configurar** las herramientas: el
     tráfico va siempre por Tor.
 
@@ -136,7 +136,7 @@ La versión 3 es la única que admite Tor actualmente, así que no hace falta
   saliera de Tor (o a otro dominio) y podría desanonimizar al visitante. La
   CSP de Nginx lo refuerza.
 - El contenido (libre según el enunciado) explica cómo ha llegado la petición:
-  útil para la defensa.
+  útil para entenderlo.
 
 ## 5. `sshd_config` (bonus: SSH fortificado)
 
@@ -181,7 +181,7 @@ La versión 3 es la única que admite Tor actualmente, así que no hace falta
   autentican a la vez), así que el MAC es "implícito" (`ssh -v` muestra
   `MAC: <implicit>`). Por eso `ssh -m hmac-sha1` **conecta igualmente**: no se
   acepta un MAC débil, se negocia un cifrado AEAD que no lo necesita. Si el
-  evaluador lo prueba, esta es la explicación.
+  tester lo prueba, esta es la explicación.
 - `HostKeyAlgorithms` y `PubkeyAcceptedAlgorithms`: solo `ssh-ed25519`. Fuera
   RSA/SHA-1 y DSA.
 
@@ -216,7 +216,7 @@ llegar a otras cosas del contenedor o de la red Tor.
 1. **Carpetas y permisos**: `tor/` del usuario `debian-tor` con 700 (Tor se
    niega a arrancar si no).
 2. **Clave de host SSH**: si no existe en el volumen, la crea.
-3. **Claves del evaluador**: crea un par ed25519 en `/shared` si no existe y
+3. **Claves del tester**: crea un par ed25519 en `/shared` si no existe y
    copia la pública a `/home/onion/.ssh/authorized_keys` (700/600, del usuario
    `onion`, por `StrictModes`).
 4. **Comprueba la configuración** (`nginx -t`, `sshd -t`): si hay un error,
@@ -249,7 +249,7 @@ llegar a otras cosas del contenedor o de la red Tor.
 |---|---|
 | `torrc` | Tor como **cliente**: `SocksPort 0.0.0.0:9050` con `SocksPolicy` (solo redes privadas). Lo contrario que el del servicio. |
 | `entrypoint.sh` | Arranca Tor; cuando hay dirección, lanza la **pasarela** (`socat` en 8081 → SOCKS4A → `.onion:80`); luego el servidor del manual. |
-| `ssh_config` | Para `*.onion`: `ProxyCommand nc -X 5 -x 127.0.0.1:9050 %h %p` (ssh no habla SOCKS; netcat abre la conexión por Tor), puerto 4242, usuario `onion`, clave del evaluador. |
+| `ssh_config` | Para `*.onion`: `ProxyCommand nc -X 5 -x 127.0.0.1:9050 %h %p` (ssh no habla SOCKS; netcat abre la conexión por Tor), puerto 4242, usuario `onion`, clave del tester. |
 | `bin/onion`, `onion-curl`, `onion-ssh` | Atajos que imprimen el comando real que ejecutan (`set -x`). |
 | `server.py` | Sirve el manual y ejecuta las comprobaciones. **Los comandos son fijos**: el navegador solo elige cuál por su nombre; no puede mandar comandos (sin inyección). Un hilo en segundo plano pide la página por Tor hasta que responde y vuelve a empezar cada vez que el servicio se reinicia: así el manual solo marca *reachable through Tor* cuando de verdad se llega. |
 | `manual/` | La página del manual. |
@@ -259,7 +259,7 @@ lugar de resolverlo en local. Es imprescindible para `.onion`.
 
 ---
 
-## 10. Cómo se ha comprobado (todo por la red Tor real)
+## Cómo se ha comprobado (todo por la red Tor real)
 
 - HTTP 200 a través de Tor, `Server: nginx` sin versión, 404 para otras
   rutas, 405 para POST.
@@ -277,7 +277,7 @@ lugar de resolverlo en local. Es imprescindible para `.onion`.
 - Firefox normal abre la dirección `.onion` real a través del proxy del
   tester; Chrome y Edge la bloquean.
 
-## 11. Preguntas que te pueden hacer
+## Preguntas clave
 
 | Pregunta | Respuesta corta |
 |---|---|

@@ -1,4 +1,4 @@
-# inquisitor: cómo funciona, y qué responder en la defensa
+# inquisitor: cómo funciona (lo importante a entender)
 
 Programa: [`inquisitor`](../inquisitor). Hace **ARP poisoning** entre dos
 máquinas de la red local, se pone en medio (full duplex) y enseña en tiempo
@@ -121,7 +121,7 @@ Las MAC se fijan en el compose para que los ejemplos sean reproducibles.
 > (`nologin`) no estaba en `/etc/shells` (lo exige su PAM). El entrypoint la
 > añade. Y `seccomp_sandbox=NO`, que vsftpd suele necesitar en contenedor.
 
-## 7. Pruebas (`make test`)
+## Cómo se ha comprobado (`make test`)
 
 `tools/test.sh` se ejecuta en el **host** y dirige los tres contenedores con
 `docker exec` (el ataque abarca los tres, no cabe en uno solo). Comprueba:
@@ -138,7 +138,7 @@ Las MAC se fijan en el compose para que los ejemplos sean reproducibles.
   real del servidor, e `ip_forward` vuelve a su valor anterior.
 - Bonus `-v`: el log muestra `USER`, `PASS` y una respuesta del servidor.
 
-## 8. Preguntas que te pueden hacer
+## Preguntas clave
 
 | Pregunta | Respuesta corta |
 |---|---|

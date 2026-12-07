@@ -1,4 +1,4 @@
-# vaccine: cómo funciona, y qué responder en la defensa
+# vaccine: cómo funciona (lo importante a entender)
 
 Programa: [`vaccine`](../vaccine). Dada una URL, detecta y explota **inyección
 SQL**: prueba cada parámetro, dice si es inyectable y con qué técnica, deduce el
@@ -124,7 +124,7 @@ Endpoints: `GET /sqlite/product?id=1` y `/mysql/product?id=1` (numérico),
 > `PyMySQL` solo lo usa el **objetivo** como driver de MySQL; la herramienta
 > `vaccine` no usa nada de eso.
 
-## 7. Pruebas (`make test`)
+## Cómo se ha comprobado (`make test`)
 
 `tools/test.sh` se ejecuta en el host y lanza el scanner contra el objetivo:
 
@@ -138,7 +138,7 @@ Endpoints: `GET /sqlite/product?id=1` y `/mysql/product?id=1` (numérico),
 - Bonus: `--user-agent` sigue funcionando; el fichero por defecto se crea; el
   fichero guarda **histórico** (dos ejecuciones → dos entradas).
 
-## 8. Preguntas que te pueden hacer
+## Preguntas clave
 
 | Pregunta | Respuesta corta |
 |---|---|

@@ -1,4 +1,4 @@
-# Reverse me — guía para la defensa (en español)
+# Reverse me: cómo funciona (lo importante a entender)
 
 Esta guía explica, paso a paso, cómo se ha resuelto cada binario, de dónde
 sale cada contraseña, qué hace cada `source.c` y cómo funcionan los parches
@@ -256,7 +256,7 @@ Todo esto está también en `bonus/PATCHES.md` (en inglés), que sí se entrega.
 
 ---
 
-## 5. Preguntas típicas de la defensa
+## Preguntas clave
 
 **¿Por qué la clave de level1 se copia en trozos de 4 bytes?**
 Es cómo el compilador inicializa un `char[14]` literal; no es ofuscación.
@@ -266,7 +266,7 @@ e ignora los ceros a la izquierda: `atoi("042") == 42`. El octal solo aplica a
 literales en el código fuente C, no a `atoi`.
 
 **¿Por qué `%23s` en level2/level3?** Limita la lectura a 23 caracteres (más el
-` `) para no desbordar el buffer de entrada. La contraseña directa ocupa justo
+`\0`) para no desbordar el buffer de entrada. La contraseña directa ocupa justo
 23: 2 de prefijo + 7 grupos de 3. Lo que se escriba detrás no se lee.
 
 **¿Por qué el parche no cambia el tamaño del fichero?** Porque reescribo bytes

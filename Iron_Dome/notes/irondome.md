@@ -1,4 +1,4 @@
-# irondome: cómo funciona, y qué responder en la defensa
+# irondome: cómo funciona (lo importante a entender)
 
 Programa: [`irondome`](../irondome). Un demonio que vigila el sistema y avisa
 en `/var/log/irondome/irondome.log` cuando ve lo que haría un ransomware:
@@ -39,7 +39,7 @@ una VM (basta copiar `irondome`). El contenedor es el **entorno de pruebas**:
 mismo sistema para todos, con `openssl`, un usuario no root y un disco ext4
 real en `/data` para medir lecturas. `init: true` hace que `tini` sea el
 proceso 1 y adopte al demonio, como `systemd`/`init` en una VM.
-**Si el evaluador exige VM**: se instala Debian, se copia `irondome` y
+**Si se exige una VM**: se instala Debian, se copia `irondome` y
 `tools/`, y `test.sh` funciona igual (necesita `/data` en un disco real).
 
 ## 2. Cómo se hace un demonio
@@ -183,7 +183,7 @@ debajo de 1 KB no se mide: con tan pocos bytes la cifra no es fiable.
 > instantáneas antiguas no se tocan (son otros inodos). De uno que tenga root
 > no: podría borrar `~/backup`. Lo seguro son copias fuera de la máquina.
 
-## 8. Pruebas (`make test`)
+## Cómo se ha comprobado (`make test`)
 
 Opciones y errores (no root, ruta inexistente), demonio (vuelve el prompt,
 PID, padre = init, sin terminal, no líder de sesión, nombre, una sola
@@ -195,7 +195,7 @@ robustez (`SIGHUP`, carpeta borrada, memoria), parada (`--stop`, `SIGTERM`,
 archivo de PID abandonado), ruta por defecto y copias incrementales (inodos
 compartidos y copiados, dueño, copia interrumpida).
 
-## 9. Preguntas que te pueden hacer
+## Preguntas clave
 
 | Pregunta | Respuesta corta |
 |---|---|

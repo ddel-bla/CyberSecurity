@@ -1,4 +1,4 @@
-# stockholm: cómo funciona, y qué responder en la defensa
+# stockholm: cómo funciona (lo importante a entender)
 
 Programa: [`stockholm`](../stockholm). Un *ransomware* inofensivo: cifra los
 archivos de `~/infection` con extensiones de WannaCry, les añade `.ft`, y con
@@ -109,7 +109,7 @@ escritura segura.
 Límite: los archivos se cifran en memoria; los de más de 1 GiB se rechazan con
 un error (no hacen falta para el proyecto).
 
-## 5. Comprobaciones (`make test`)
+## Cómo se ha comprobado (`make test`)
 
 Opciones (`-h`, `-v`, errores), cifrado (22 archivos, subcarpetas, ocultos,
 mayúsculas, otras extensiones intactas, `.ft` sin renombrar, enlaces no
@@ -119,7 +119,7 @@ con `sha256sum`), modo silencioso (ni una línea, ni siquiera errores), clave
 generada, salida cerrada, archivo sin permisos, sin `~/infection`, y
 `~/infection` como enlace.
 
-## 6. Preguntas que te pueden hacer
+## Preguntas clave
 
 | Pregunta | Respuesta corta |
 |---|---|

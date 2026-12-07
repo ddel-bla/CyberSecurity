@@ -1,4 +1,4 @@
-# scorpion: cómo funciona, bloque por bloque
+# scorpion: cómo funciona (lo importante a entender)
 
 Programa: [`scorpion`](../scorpion). Tiene dos modos:
 
@@ -366,7 +366,7 @@ aunque haya un error.
 
 ---
 
-## Preguntas que te pueden hacer
+## Preguntas clave
 
 | Pregunta | Respuesta corta |
 |---|---|

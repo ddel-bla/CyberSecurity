@@ -1,4 +1,4 @@
-# spider: cómo funciona, bloque por bloque
+# spider: cómo funciona (lo importante a entender)
 
 Programa: [`spider`](../spider). Descarga las imágenes de una web y, con `-r`,
 sigue los enlaces de forma recursiva hasta una profundidad máxima.
@@ -86,7 +86,7 @@ Qué se recoge según la etiqueta:
 | `<a>`, `<link>` | `href` que acaba en extensión de imagen | `images` |
 | `<a>` | cualquier otro `href` | `links` |
 
-Detalles para la defensa:
+Detalles importantes:
 - **`data-src` / `data-original`**: muchas webs cargan las imágenes con
   JavaScript (*lazy loading*) y ponen la URL real ahí en vez de en `src`.
 - **`srcset`** tiene el formato `"foto-1x.jpg 1x, foto-2x.jpg 2x"`: se separa
@@ -283,7 +283,7 @@ importa desde otro script.
 
 ---
 
-## Preguntas que te pueden hacer
+## Preguntas clave
 
 | Pregunta | Respuesta corta |
 |---|---|

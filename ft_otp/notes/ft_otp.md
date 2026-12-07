@@ -1,4 +1,4 @@
-# ft_otp: cómo funciona, bloque por bloque
+# ft_otp: cómo funciona (lo importante a entender)
 
 Programa: [`ft_otp`](../ft_otp). Guarda una clave secreta cifrada (`-g`) y, a
 partir de ella, genera una contraseña de 6 dígitos que cambia cada 30 segundos
@@ -306,7 +306,7 @@ la semilla"*. Con `./ft_otp -q`:
 - En la evaluación se compara con `oathtool --totp $(cat key.hex)`, que usa
   los mismos valores por defecto: SHA-1, 30 segundos, 6 dígitos.
 
-## Preguntas que te pueden hacer
+## Preguntas clave
 
 | Pregunta | Respuesta corta |
 |---|---|
