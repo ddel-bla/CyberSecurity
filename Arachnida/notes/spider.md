@@ -21,7 +21,7 @@ a sí misma con `depth + 1`, y deja de bajar cuando `depth` llega al máximo.
 
 ---
 
-## 1. Cabecera e imports (líneas 1-13)
+## 1. Cabecera e imports (líneas 1-15)
 
 ```python
 #!/usr/bin/env python3
@@ -41,13 +41,14 @@ extensión `.py` y necesita `chmod +x`. Con el entorno virtual activado
 | `urljoin`, `urldefrag`, `urlparse`, `unquote` | Manipular URLs (ver más abajo) |
 | `requests` | **Única librería externa**: hace las peticiones HTTP |
 
-## 2. Constantes (líneas 15-19)
+## 2. Constantes (líneas 17-22)
 
 ```python
 EXTENSIONS = (".jpg", ".jpeg", ".png", ".gif", ".bmp")
 DEFAULT_DEPTH = 5
 DEFAULT_PATH = "./data/"
 TIMEOUT = 10
+REQUEST_DELAY = 0.2
 HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; arachnida-spider/1.0)"}
 ```
 - `EXTENSIONS`: las que pide el enunciado. Es una **tupla** porque
@@ -55,10 +56,12 @@ HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; arachnida-spider/1.0)"}
 - `DEFAULT_DEPTH` y `DEFAULT_PATH`: los valores por defecto del enunciado.
 - `TIMEOUT`: si un servidor tarda más de 10 s en responder, se abandona esa
   petición en lugar de quedarse colgado para siempre.
+- `REQUEST_DELAY`: pausa (en segundos) entre peticiones para no saturar el
+  servidor (*rate limiting* de cortesía). Ver la sección de `robots.txt`.
 - `HEADERS`: algunas webs bloquean peticiones sin `User-Agent` (o con el de
   `python-requests`). Con uno parecido al de un navegador se evitan rechazos.
 
-## 3. `LinkParser`: leer el HTML (líneas 22-50)
+## 3. `LinkParser`: leer el HTML (líneas 25-53)
 
 `HTMLParser` recorre el HTML y, cada vez que encuentra una etiqueta de
 apertura (`<img ...>`, `<a ...>`), llama a `handle_starttag(tag, attrs)`.
@@ -98,7 +101,7 @@ Detalles importantes:
 - `<link>` solo se mira por si apunta a una imagen (un favicon `.png`, por
   ejemplo). Las hojas de estilo (`.css`) se ignoran.
 
-## 4. Funciones auxiliares (líneas 53-60)
+## 4. Funciones auxiliares (líneas 56-63)
 
 ```python
 def has_image_ext(url):
@@ -117,12 +120,13 @@ def normalize(url):
 Quita el fragmento `#...`. `pagina.html#seccion1` y `pagina.html#seccion2`
 son la misma página: sin esto se visitaría varias veces.
 
-## 5. Clase `Spider`: estado (líneas 63-73)
+## 5. Clase `Spider`: estado (líneas 67-77)
 
 ```python
 self.domain = urlparse(start_url).netloc        # p. ej. "localhost:8000"
 self.max_depth = depth if recursive else 0
 self.session = requests.Session()
+self.robots = self._load_robots(start_url)      # reglas de robots.txt
 self.visited_pages = {}                         # URL -> menor profundidad
 self.seen_images = set()
 self.downloaded = 0
@@ -138,7 +142,24 @@ self.downloaded = 0
 - `seen_images`: imágenes ya procesadas. **Evita descargar dos veces** la
   misma imagen aunque aparezca en varias páginas.
 
-## 6. `run()`: punto de entrada (líneas 75-81)
+### `robots.txt` y ritmo de peticiones (líneas 79-97)
+
+Dos métodos auxiliares hacen que la araña sea "educada" con el servidor:
+
+- **`_load_robots(start_url)`** (79-93): al crear el `Spider`, descarga el
+  `robots.txt` del dominio (`http://dominio/robots.txt`) y lo parsea con
+  `RobotFileParser` de la librería estándar. Es *fail-open*: si no existe (404)
+  o la red falla, se permite rastrear (`allow_all`). Luego, en `crawl`, antes de
+  pedir cada página se comprueba `self.robots.can_fetch(...)`; si el sitio
+  prohíbe esa ruta, no se visita.
+- **`_throttle()`** (95-97): duerme `REQUEST_DELAY` segundos antes de cada
+  petición (páginas e imágenes), para no machacar al servidor.
+
+> **Pregunta típica:** "¿Tu araña es agresiva?"
+> No: respeto el `robots.txt` del sitio y espero entre peticiones. Además solo
+> descargo lo que de verdad es una imagen (compruebo el `Content-Type`).
+
+## 6. `run()`: punto de entrada (líneas 99-105)
 
 ```python
 os.makedirs(self.path, exist_ok=True)
@@ -150,27 +171,31 @@ Si la URL inicial ya es una imagen (`./spider https://web.com/foto.jpg`), la
 descarga directamente. Si no, empieza a rastrear en profundidad 0. Al final
 muestra cuántas imágenes se han guardado.
 
-## 7. `crawl(url, depth)`: el corazón del programa (líneas 83-118)
+## 7. `crawl(url, depth)`: el corazón del programa (líneas 107-147)
 
 Paso a paso:
 
-1. **¿Ya visitada?** (84-87): normaliza la URL y, si ya se visitó a la misma
+1. **¿Ya visitada?** (108-111): normaliza la URL y, si ya se visitó a la misma
    profundidad o a una menor, sale. Si no, apunta la profundidad **antes** de
    descargarla, para que un enlace a sí misma no provoque recursión.
-2. **Descargar la página** (89-95): `session.get(...)` y
+2. **¿Permitido por `robots.txt`?** (113-115): comprueba
+   `self.robots.can_fetch(...)`; si el sitio prohíbe esa ruta, avisa y sale sin
+   visitarla.
+3. **Descargar la página** (117-124): primero `_throttle()` (pausa de cortesía)
+   y luego `session.get(...)` y
    `raise_for_status()`, que lanza una excepción si el servidor responde con
    un error (404, 500...). Cualquier fallo de red (DNS, conexión rechazada,
    timeout) es una `RequestException`: se muestra el error y **se sigue con
    el resto**, no se para todo el programa.
-3. **¿Es HTML?** (96-97): si el enlace era un PDF, un ZIP o un `.css`, no
+4. **¿Es HTML?** (125-126): si el enlace era un PDF, un ZIP o un `.css`, no
    tiene sentido buscar imágenes dentro. Se decide por la cabecera
    `Content-Type` que manda el servidor.
-4. **Parsear** (99-104): se pasa el HTML a `LinkParser`. Si el HTML está tan
+5. **Parsear** (128-133): se pasa el HTML a `LinkParser`. Si el HTML está tan
    roto que el parser falla, se avisa y se sigue.
-5. **URL base** (105): `resp.url` es la URL final **después de redirecciones**
+6. **URL base** (134): `resp.url` es la URL final **después de redirecciones**
    (si `http://` redirige a `https://`, por ejemplo). Si la página tiene
    `<base href>`, se usa esa.
-6. **Descargar las imágenes** (107-110): cada `src` se convierte en URL
+7. **Descargar las imágenes** (136-139): cada `src` se convierte en URL
    absoluta con `urljoin`:
    - `urljoin("http://web.com/pages/a.html", "../img/x.jpg")` →
      `http://web.com/img/x.jpg`
@@ -182,10 +207,10 @@ Paso a paso:
    (`.webp`, `.svg`).
    Las imágenes **pueden ser de otro dominio** (es habitual servirlas desde un
    CDN); la restricción de dominio es solo para las páginas.
-7. **¿Seguir bajando?** (112-113): si ya estamos en la profundidad máxima, no
+8. **¿Seguir bajando?** (141-142): si ya estamos en la profundidad máxima, no
    se siguen enlaces. Sin `-r`, `max_depth` es 0 y se para aquí en la primera
    página.
-8. **Recursión** (114-118): cada enlace se hace absoluto, y solo se sigue si
+9. **Recursión** (143-147): cada enlace se hace absoluto, y solo se sigue si
    es `http(s)` (descarta `mailto:`, `javascript:`, `tel:`...) y del **mismo
    dominio**. Entonces `crawl(link, depth + 1)`.
 
@@ -208,18 +233,22 @@ fondo antes de pasar al siguiente.
 > aparece un camino más corto hay que repasarla, o faltarían imágenes que sí
 > están dentro de `-l`. Las imágenes no se repiten gracias a `seen_images`.
 
-## 8. `download_image(url)` (líneas 120-134)
+## 8. `download_image(url)` (líneas 149-168)
 
 1. Si ya está en `seen_images`, sale; si no, la apunta.
-2. La descarga. Si falla (404, red...), muestra el error y sigue.
-3. Elige el nombre con `unique_path` y escribe el contenido en modo `"wb"`
+2. Hace una pausa (`_throttle()`) y la descarga. Si falla (404, red...),
+   muestra el error y sigue.
+3. **Comprueba el `Content-Type`**: si la respuesta no es `image/*` (por
+   ejemplo, una página de error HTML servida en una URL `.jpg`), la descarta
+   sin guardarla.
+4. Elige el nombre con `unique_path` y escribe el contenido en modo `"wb"`
    (**binario**: una imagen no es texto, abrirla en modo texto la corrompería).
-4. Suma 1 al contador y lo muestra por pantalla.
+5. Suma 1 al contador y lo muestra por pantalla.
 
 `resp.content` son los bytes tal cual llegan del servidor: la imagen se guarda
 idéntica, con todos sus metadatos, que luego leerá `scorpion`.
 
-## 9. `unique_path(url)`: nombre del archivo (líneas 136-146)
+## 9. `unique_path(url)`: nombre del archivo (líneas 170-180)
 
 ```python
 name = os.path.basename(unquote(urlparse(url).path)) or "image"
@@ -244,7 +273,7 @@ Si ya existe un archivo con ese nombre (dos imágenes distintas que se llaman
 `photo.jpg` en carpetas diferentes), prueba `photo_1.jpg`, `photo_2.jpg`...
 **Nunca sobrescribe.**
 
-## 10. `parse_args()`: opciones (líneas 149-172)
+## 10. `parse_args()`: opciones (líneas 183-206)
 
 ```python
 parser.add_argument("-r", action="store_true")             # booleano
@@ -267,7 +296,7 @@ Validaciones propias:
 
 `parser.error()` muestra el uso, el mensaje y sale con código 2.
 
-## 11. `main()` (líneas 175-188)
+## 11. `main()` (líneas 209-218)
 
 - **Ctrl+C** (`KeyboardInterrupt`): mensaje limpio y código 130 (el
   convencional para "interrumpido por el usuario") en vez de un *traceback*.
@@ -296,6 +325,7 @@ importa desde otro script.
 | ¿Y las imágenes en CSS (`background-image`)? | No se buscan; el enunciado habla de imágenes de la web y lo estándar son las etiquetas `<img>`. |
 | ¿Por qué `Session`? | Reutiliza la conexión y aplica el `User-Agent` a todas las peticiones. |
 | ¿Recursivo o iterativo? | Recursivo (DFS). Con profundidad 5 no hay riesgo de desbordar la pila de Python. |
+| ¿Respetas `robots.txt` y eres "educado"? | Sí: leo el `robots.txt` del dominio al arrancar y no rastreo lo que prohíbe, espero `REQUEST_DELAY` entre peticiones y compruebo que lo descargado sea `image/*`. |
 
 ---
 
@@ -317,4 +347,6 @@ tantas peticiones que degrades el servicio (eso roza el DoS).
 
 **Por qué importa aprenderlo.** Entiendes cómo un atacante automatiza el mapeo
 de tu superficie pública y, por el otro lado, cómo limitar esa exposición
-(*rate limiting*, `robots.txt`, no publicar lo que no debe ser público).
+(*rate limiting*, `robots.txt`, no publicar lo que no debe ser público). Este
+spider se pone del lado "educado": respeta `robots.txt`, espera entre peticiones
+y solo guarda lo que de verdad es una imagen.

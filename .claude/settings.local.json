@@ -1,0 +1,7 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python -c \"import pypdf,sys;r=pypdf.PdfReader\\(sys.argv[1]\\);print\\(len\\(r.pages\\)\\);[print\\('---',i+1,'\\\\n',p.extract_text\\(\\)\\) for i,p in enumerate\\(r.pages\\)]\" 'c:\\\\Users\\\\David\\\\CyberSeguridad\\\\Arachnida\\\\Arachnida.pdf')"
+    ]
+  }
+}

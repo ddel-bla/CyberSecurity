@@ -45,7 +45,6 @@ def fmt_value(value, limit=120):
         value = "(" + ", ".join(fmt_value(v, limit) for v in value) + ")"
     else:
         value = str(value)
-    value = str(value)
     return value if len(value) <= limit else value[:limit] + "..."
 
 

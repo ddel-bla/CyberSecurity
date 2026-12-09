@@ -45,6 +45,26 @@ Open <http://localhost:8000/> in a browser. That page explains how to use
 `spider` and `scorpion`, lists the expected result of every test and includes
 an evaluation checklist. It is also the first page of the test site.
 
+## Stop and clean up
+
+When you are done, leave the machine as you found it:
+
+```sh
+# 1. Stop the test server: Ctrl+C in its terminal. If it was left in the
+#    background, find the PID listening on the port and kill it:
+ss -ltnp | grep 8000      # shows the PID
+kill <PID>                # or, in one step: fuser -k 8000/tcp
+
+# 2. Leave the virtual environment:
+deactivate
+
+# 3. Remove the images spider downloaded (they are git-ignored anyway):
+rm -rf data/
+```
+
+If you anonymized any image under `test_site/` while testing (`./scorpion -a`),
+restore them with the command in the next section so the next run starts clean.
+
 ## Restore the test images
 
 ```sh

@@ -71,7 +71,7 @@ diccionarios de Pillow que traducen el número a un nombre legible
 (`0x010F` → `Make`). El GPS usa su propia numeración, por eso tiene su propio
 diccionario.
 
-## 3. Funciones de formato (líneas 28-57)
+## 3. Funciones de formato (líneas 28-56)
 
 **`fmt_time(ts)`**: el sistema guarda las fechas como segundos desde el
 1/1/1970 (*timestamp*). Las convierte a `2026-12-06 10:08:13`.
@@ -89,7 +89,7 @@ diccionario.
 **`section()` y `row()`**: solo imprimen títulos y filas alineadas
 (`{key:<28}` = alineado a la izquierda en 28 caracteres).
 
-## 4. `file_info(path)`: metadatos del sistema de archivos (líneas 60-71)
+## 4. `file_info(path)`: metadatos del sistema de archivos (líneas 59-70)
 
 `os.stat(path)` devuelve la información que guarda el **sistema de archivos**
 (no está dentro de la imagen):
@@ -114,7 +114,7 @@ para no mentir.
 > Además, la fecha en que se hizo la **foto** está en el EXIF
 > (`DateTimeOriginal`), que sí se muestra.
 
-## 5. `image_info(img)`: propiedades y metadatos del formato (líneas 74-88)
+## 5. `image_info(img)`: propiedades y metadatos del formato (líneas 73-87)
 
 - `img.format`: formato **real** detectado por el contenido (JPEG, PNG...),
   no por la extensión.
@@ -133,7 +133,7 @@ que no son EXIF:
 Se excluye `exif` (se muestra aparte, decodificado) y el perfil ICC se resume
 como `<N bytes>` porque es binario.
 
-## 6. `exif_info(img)`: el EXIF (líneas 91-115)
+## 6. `exif_info(img)`: el EXIF (líneas 90-114)
 
 ```python
 exif = img.getexif()
@@ -142,11 +142,11 @@ Pillow lee el bloque EXIF y lo convierte en un diccionario
 `{número_de_tag: valor}`. Si está vacío: `No EXIF data found.` (lo normal en
 GIF y BMP, que no tienen EXIF, o en una imagen ya anonimizada).
 
-1. **Tabla principal** (105-108): recorre todas las entradas y traduce el
+1. **Tabla principal** (98-101): recorre todas las entradas y traduce el
    número a nombre. Se saltan las que son punteros a subtablas (`SUB_IFDS`)
    porque su valor es solo una posición dentro del archivo, no un dato útil.
    Si un tag no está en el diccionario se muestra como `Unknown 0x....`.
-2. **Subtablas** (110-121): para cada puntero presente, `exif.get_ifd(id)`
+2. **Subtablas** (103-114): para cada puntero presente, `exif.get_ifd(id)`
    lee esa tabla y se muestra en su propia sección (`EXIF - Exif`,
    `EXIF - GPS`). Va en `try` porque un EXIF corrupto no debe parar el
    programa.
@@ -161,7 +161,7 @@ GIF y BMP, que no tienen EXIF, o en una imagen ya anonimizada).
 
 # Anonimización (`-a`)
 
-## 7. Idea general (líneas 118-125)
+## 7. Idea general (líneas 117-124)
 
 No se usa Pillow para "abrir y volver a guardar" la imagen, porque:
 - En **JPEG** volver a guardar = **recomprimir** = perder calidad.
@@ -177,7 +177,7 @@ dicen ser.
 
 Todas las funciones `strip_*` devuelven lo mismo: `(bytes_limpios, lista_de_lo_borrado)`.
 
-## 8. `strip_jpeg(data)` (líneas 128-193)
+## 8. `strip_jpeg(data)` (líneas 127-192)
 
 **Estructura de un JPEG:** una secuencia de **segmentos**:
 
@@ -222,7 +222,7 @@ primero), `H` = entero sin signo de 2 bytes.
    apunta en `removed` con un nombre legible (`APP1 Exif`, `APP1 XMP`,
    `APP2 ICC_PROFILE`, `COM (comment)`) y su tamaño.
 
-## 9. `strip_png(data)` (líneas 196-229)
+## 9. `strip_png(data)` (líneas 195-228)
 
 **Estructura de un PNG:** una firma fija y luego **chunks**:
 
@@ -259,7 +259,7 @@ Si es **minúscula**, es **auxiliar** (opcional). Se queda solo si está en
 Se usa una **lista blanca** (se queda solo lo que se conoce como seguro) en
 lugar de una lista negra: un chunk de metadatos nuevo o raro se borra igual.
 
-## 10. `strip_gif(data)` (líneas 232-288)
+## 10. `strip_gif(data)` (líneas 231-287)
 
 **Estructura de un GIF:**
 ```
@@ -289,7 +289,7 @@ Qué se hace con cada bloque:
 | `21 FF` + otro | **Extensión de aplicación** (XMP, datos de programas) | **No** |
 | `3B` | Fin | Sí |
 
-## 11. `strip_bmp(data)` (líneas 291-303)
+## 11. `strip_bmp(data)` (líneas 290-302)
 
 BMP **no tiene** EXIF ni campos de texto. Lo único extra que puede llevar es un
 perfil de color ICC (en la versión 5 de su cabecera). Aquí sí se usa Pillow
@@ -299,7 +299,7 @@ guardarla no pierde calidad, y Pillow escribe una cabecera simple sin perfil.
 `BytesIO` es un "archivo en memoria": permite abrir y guardar con Pillow sin
 tocar el disco.
 
-## 12. `STRIPPERS` y `anonymize(path)` (líneas 306-346)
+## 12. `STRIPPERS` y `anonymize(path)` (líneas 305-345)
 
 ```python
 STRIPPERS = {
@@ -339,7 +339,7 @@ formato **real**, aunque el archivo tenga la extensión equivocada.
 > de la imagen. Y si la foto estaba girada mediante la etiqueta EXIF
 > `Orientation`, al borrar el EXIF puede verse de lado.
 
-## 13. `scorpion(path, anonymize_file)` (líneas 349-371)
+## 13. `scorpion(path, anonymize_file)` (líneas 348-370)
 
 Para cada archivo:
 1. Imprime una cabecera con el nombre.
@@ -354,7 +354,7 @@ Devuelve `True` o `False` para saber al final si algo ha fallado.
 `with Image.open(path) as img:` cierra el archivo automáticamente al terminar,
 aunque haya un error.
 
-## 14. `main()` (líneas 374-389)
+## 14. `main()` (líneas 373-388)
 
 - `-a` / `--anonymize`: booleano.
 - `files` con `nargs="+"`: **uno o más** archivos. Sin ninguno, `argparse`

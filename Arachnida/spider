@@ -7,8 +7,10 @@ Usage: ./spider [-r] [-l N] [-p PATH] URL
 import argparse
 import os
 import sys
+import time
 from html.parser import HTMLParser
 from urllib.parse import urljoin, urldefrag, urlparse, unquote
+from urllib.robotparser import RobotFileParser
 
 import requests
 
@@ -16,6 +18,7 @@ EXTENSIONS = (".jpg", ".jpeg", ".png", ".gif", ".bmp")
 DEFAULT_DEPTH = 5
 DEFAULT_PATH = "./data/"
 TIMEOUT = 10
+REQUEST_DELAY = 0.2  # seconds to wait between requests, to not hammer the server
 HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; arachnida-spider/1.0)"}
 
 
@@ -68,9 +71,30 @@ class Spider:
         self.path = path
         self.session = requests.Session()
         self.session.headers.update(HEADERS)
+        self.robots = self._load_robots(start_url)
         self.visited_pages = {}  # URL -> smallest depth it was visited at
         self.seen_images = set()
         self.downloaded = 0
+
+    def _load_robots(self, start_url):
+        """Read the robots.txt of the start domain. Fail open: if it cannot be
+        fetched (missing, network error), crawling is allowed."""
+        parsed = urlparse(start_url)
+        rp = RobotFileParser()
+        try:
+            resp = self.session.get(f"{parsed.scheme}://{parsed.netloc}/robots.txt",
+                                    timeout=TIMEOUT)
+            if resp.status_code == 200:
+                rp.parse(resp.text.splitlines())
+            else:
+                rp.allow_all = True
+        except requests.RequestException:
+            rp.allow_all = True
+        return rp
+
+    def _throttle(self):
+        if REQUEST_DELAY > 0:
+            time.sleep(REQUEST_DELAY)
 
     def run(self):
         os.makedirs(self.path, exist_ok=True)
@@ -86,7 +110,12 @@ class Spider:
             return
         self.visited_pages[url] = depth
 
+        if not self.robots.can_fetch(HEADERS["User-Agent"], url):
+            print(f"  ! skipped (robots.txt): {url}", file=sys.stderr)
+            return
+
         print(f"[depth {depth}] {url}")
+        self._throttle()
         try:
             resp = self.session.get(url, timeout=TIMEOUT)
             resp.raise_for_status()
@@ -121,11 +150,16 @@ class Spider:
         if url in self.seen_images:
             return
         self.seen_images.add(url)
+        self._throttle()
         try:
             resp = self.session.get(url, timeout=TIMEOUT)
             resp.raise_for_status()
         except requests.RequestException as e:
             print(f"  ! cannot download {url}: {e}", file=sys.stderr)
+            return
+        ctype = resp.headers.get("Content-Type", "").lower()
+        if ctype and not ctype.startswith("image/"):
+            print(f"  ! not an image, skipped ({ctype}): {url}", file=sys.stderr)
             return
         filepath = self.unique_path(url)
         with open(filepath, "wb") as f:

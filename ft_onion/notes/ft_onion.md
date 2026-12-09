@@ -185,10 +185,12 @@ La versión 3 es la única que admite Tor actualmente, así que no hace falta
 - `HostKeyAlgorithms` y `PubkeyAcceptedAlgorithms`: solo `ssh-ed25519`. Fuera
   RSA/SHA-1 y DSA.
 
-### Sin túneles
-`DisableForwarding yes` (y el resto: `AllowTcpForwarding no`, `X11Forwarding
-no`, `PermitTunnel no`...): el servidor **no puede usarse como proxy** para
-llegar a otras cosas del contenedor o de la red Tor.
+### Sin túneles ni sftp
+`DisableForwarding yes` lo cubre todo de una vez: desactiva X11, agente, TCP,
+StreamLocal y túnel `tun`, y anula cualquier otra opción de reenvío. El
+servidor **no puede usarse como proxy** para llegar a otras cosas del contenedor
+o de la red Tor. Tampoco se habilita el subsistema **sftp**: solo acceso a
+shell, menos superficie.
 
 ### Sesión e información
 - `ClientAliveInterval 300` + `ClientAliveCountMax 2`: sesión inactiva → se

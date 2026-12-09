@@ -3,8 +3,8 @@
 Programa: [`ft_otp`](../ft_otp). Guarda una clave secreta cifrada (`-g`) y, a
 partir de ella, genera una contraseña de 6 dígitos que cambia cada 30 segundos
 (`-k`). Son los mismos códigos que dan Google Authenticator y apps parecidas.
-El **bonus** `-q` muestra además un código QR para dar de alta la clave en esas
-apps (sección 9).
+El **bonus** `-q` muestra además un código QR para dar de alta **la clave** (no el
+código) en esas apps (sección 9); el manual web lo dibuja en vivo.
 
 ## Visión general
 
@@ -264,7 +264,19 @@ group = parser.add_mutually_exclusive_group(required=True)
 ## 9. Bonus: código QR (`-q`, líneas 127-196)
 
 El enunciado propone como bonus *"la creación de un código QR con generación de
-la semilla"*. Con `./ft_otp -q`:
+la semilla"*.
+
+**Qué contiene el QR (y para qué sirve).** El QR lleva **la clave secreta**
+(en Base32), **no** el código de 6 dígitos. Es la forma de *dar de alta* la cuenta
+en Google Authenticator, Authy, etc.: la app lee la clave **una vez** y a partir de
+ahí genera ella misma los códigos que cambian cada 30 s, sin volver a necesitar el
+QR ni a `ft_otp`. Por eso, tras escanearlo, la app muestra el mismo código que
+`./ft_otp -k ft_otp.key`, y escanearlo dos veces simplemente vuelve a dar de alta la
+misma cuenta. Esto es justo lo que hacen las apps reales: el QR **aprovisiona** el
+secreto, la app **genera** los códigos. Un QR que llevara el código de turno no
+serviría de nada (caduca en segundos y no permite generar los siguientes).
+
+Con `./ft_otp -q`:
 
 1. **`generate_seed()`** (127-130): si no se pasa clave, crea una semilla
    aleatoria de 64 caracteres hex con `secrets.token_hex(32)` (generador
@@ -324,6 +336,7 @@ la semilla"*. Con `./ft_otp -q`:
 | ¿Por qué la longitud tiene que ser par? | Cada byte son 2 caracteres hex. |
 | ¿Usas librerías de TOTP? | No. Solo `hmac`/`hashlib` (HMAC-SHA1), `time` (hora) y `cryptography` (cifrar el archivo). |
 | ¿Qué hace el bonus `-q`? | Genera (o acepta) la semilla, la guarda cifrada y muestra un QR `otpauth://` para darla de alta en una app de autenticación. |
+| ¿El QR lleva el código o la clave? | La **clave** (el secreto). La app la lee una vez y genera ella los códigos; un QR con el código no serviría (caduca en segundos). |
 | ¿Por qué el QR lleva el secreto en Base32? | Es lo que exige el *Key Uri Format*; la semilla es la misma, solo cambia la codificación. |
 
 ---

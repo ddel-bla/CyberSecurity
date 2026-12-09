@@ -3,15 +3,15 @@
 Cybersecurity Piscine: a static web page served by Nginx as a Tor hidden
 service (`xxxxxxxx.onion`), with HTTP on port 80 and hardened SSH on port 4242.
 
-| File / folder | What it is |
-|---|---|
-| `index.html` | The static page |
-| `nginx.conf` | Nginx configuration (port 80, only on 127.0.0.1) |
-| `sshd_config` | OpenSSH configuration (port 4242, only on 127.0.0.1, hardened) |
-| `torrc` | Tor configuration: publishes the hidden service |
-| `Dockerfile`, `entrypoint.sh` | Image of the service (Nginx + SSH + Tor) |
-| `tester/` | Image of the evaluation tool (Tor client, manual, checks) |
-| `docker-compose.yml`, `Makefile` | Build and run both images |
+| File / folder | Role | What it is |
+|---|---|---|
+| `index.html` | **Mandatory** | The static page served over the `.onion` |
+| `nginx.conf` | **Mandatory** | Nginx: HTTP on port 80, only on `127.0.0.1` |
+| `sshd_config` | **Mandatory** | OpenSSH: port 4242, only on `127.0.0.1`, hardened (bonus) |
+| `torrc` | **Mandatory** | Tor: publishes the hidden service |
+| `Dockerfile`, `entrypoint.sh` | Service | Builds and runs the service container (Nginx + SSH + Tor) |
+| `docker-compose.yml`, `Makefile` | Orchestration | Build and run both containers |
+| `tester/` | Tester | Tor client, gateway, manual and live checks (replaces Tor Browser) |
 
 ## Why Docker
 

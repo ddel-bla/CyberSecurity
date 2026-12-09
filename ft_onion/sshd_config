@@ -47,14 +47,10 @@ HostKeyAlgorithms ssh-ed25519
 PubkeyAcceptedAlgorithms ssh-ed25519
 
 # --- No tunnels, no forwarding ----------------------------------------------
-# The server cannot be used as a proxy into the container or the Tor network
+# One directive covers them all: DisableForwarding disables X11, agent, TCP,
+# StreamLocal and tun forwarding, and overrides every other forwarding option.
+# The server cannot be used as a proxy into the container or the Tor network.
 DisableForwarding yes
-AllowTcpForwarding no
-AllowAgentForwarding no
-AllowStreamLocalForwarding no
-X11Forwarding no
-PermitTunnel no
-GatewayPorts no
 
 # --- Session ----------------------------------------------------------------
 PermitUserEnvironment no
@@ -76,4 +72,4 @@ PrintLastLog no
 # VERBOSE logs the fingerprint of the key used for each login
 LogLevel VERBOSE
 
-Subsystem sftp internal-sftp
+# No sftp subsystem: shell access only, nothing else to expose.
