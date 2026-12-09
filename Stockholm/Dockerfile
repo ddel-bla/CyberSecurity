@@ -21,4 +21,7 @@ WORKDIR /home/user
 # Sample files to encrypt (make infection recreates them)
 RUN /opt/stockholm/make_infection.sh
 
+# Keep the container running (tini is PID 1 for clean shutdown)
+# network_mode: none (see docker-compose.yml) prevents any network access
+# No volumes: the program only touches its own ~/infection
 CMD ["sleep", "infinity"]

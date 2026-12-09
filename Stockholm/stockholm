@@ -101,8 +101,13 @@ def encrypt(data, password):
 
 
 def decrypt(blob, password):
+    # Validate MAGIC first, then check the full header size
+    if len(blob) < len(MAGIC):
+        raise StockholmError("not a file encrypted by stockholm")
+    if not blob.startswith(MAGIC):
+        raise StockholmError("not a file encrypted by stockholm")
     header = len(MAGIC) + SALT_SIZE + NONCE_SIZE
-    if not blob.startswith(MAGIC) or len(blob) < header + 16:
+    if len(blob) < header + 16:
         raise StockholmError("not a file encrypted by stockholm")
     salt = blob[len(MAGIC):len(MAGIC) + SALT_SIZE]
     nonce = blob[len(MAGIC) + SALT_SIZE:header]

@@ -4,6 +4,14 @@ Cybersecurity Piscine: a harmless ransomware, **for learning only**. It encrypts
 the files of `~/infection` whose extension was targeted by WannaCry, adds `.ft`
 to their name, and restores them with the key.
 
+| Role | File / folder | What it is |
+|---|---|---|
+| Mandatory | `stockholm` | the main program (Python 3) |
+| Mandatory | `tools/make_infection.sh` | recreates the test files |
+| Mandatory | `tools/test.sh` | 49 automatic checks |
+| Docker | `Dockerfile`, `docker-compose.yml`, `Makefile` | the isolated environment |
+| Reference | `notes/stockholm.md` | how it works (Spanish) |
+
 ## 1. Start (Docker)
 
 The subject requires a VM or Docker: the program only runs inside the
@@ -16,6 +24,9 @@ make shell      # open a shell in the container, then use stockholm there
 
 Other targets: `make infection` (recreate the sample files), `make show`
 (list them), `make test` (49 automatic checks), `make down`, `make clean`.
+
+**Note:** `scrypt` (the key derivation) is intentionally slow (~50 ms per file
+with `n=2^14, r=8, p=1`). With 10,000 files, encryption takes ~8 minutes.
 
 ## 2. Use
 

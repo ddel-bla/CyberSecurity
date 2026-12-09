@@ -12,21 +12,23 @@ rm -rf "$DIR"
 mkdir -p "$DIR/work/old"
 cd "$DIR"
 
-# --- targeted by WannaCry -----------------------------------------------------
-printf 'Meeting at 10:00. Bring the budget.\n'          > notes.txt
-printf 'name,amount\nrent,950\nfood,300\n'              > budget.csv
-printf '#!/bin/sh\necho hello\n'                        > script.sh
-printf '#include <stdio.h>\nint main(void){return 0;}\n' > main.c
-printf 'SELECT * FROM users;\n'                         > query.sql
-printf -- '-----BEGIN PRIVATE KEY-----\nMIIfake\n-----END PRIVATE KEY-----\n' > server.key
-printf 'secret diary\n'                                 > .hidden.txt
+# --- targeted by WannaCry (22 file extensions) --------------------------------
+# Selected to cover documents, spreadsheets, code, databases, keys, archives, images,
+# audio/video, and compressed files — all in the 178 extensions found in WannaCry.
+printf 'Meeting at 10:00. Bring the budget.\n'          > notes.txt           # .txt (documents)
+printf 'name,amount\nrent,950\nfood,300\n'              > budget.csv          # .csv (data)
+printf '#!/bin/sh\necho hello\n'                        > script.sh           # .sh (code)
+printf '#include <stdio.h>\nint main(void){return 0;}\n' > main.c              # .c (code)
+printf 'SELECT * FROM users;\n'                         > query.sql           # .sql (databases)
+printf -- '-----BEGIN PRIVATE KEY-----\nMIIfake\n-----END PRIVATE KEY-----\n' > server.key # .key (secrets)
+printf 'secret diary\n'                                 > .hidden.txt         # (hidden file)
 for f in photo.jpg logo.png report.pdf letter.docx sheet.xlsx slides.pptx \
          song.mp3 video.mp4 archive.zip backup.tar database.sqlite3 BACKUP.ZIP; do
-    head -c 2048 /dev/urandom > "$f"
-done
-printf 'Quarterly report, confidential.\n'              > work/report.doc
-printf 'id;value\n1;42\n'                               > work/old/data.csv
-head -c 3145728 /dev/urandom > work/disk.iso            # 3 MiB
+    head -c 2048 /dev/urandom > "$f"                    # .jpg/.png/.pdf/.docx/.xlsx/.pptx (documents, images)
+done                                                    # .mp3/.mp4 (media), .zip/.tar/.sqlite3 (archives, DBs)
+printf 'Quarterly report, confidential.\n'              > work/report.doc     # .doc (also in subfolder)
+printf 'id;value\n1;42\n'                               > work/old/data.csv   # (also in nested folder)
+head -c 3145728 /dev/urandom > work/disk.iso            # 3 MiB, .iso (also tests large files)
 
 # --- not targeted: must stay as they are --------------------------------------
 printf '# Readme\n'                                     > README.md

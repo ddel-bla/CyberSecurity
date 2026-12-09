@@ -3,14 +3,14 @@
 Cybersecurity Piscine: reverse three crackmes, recover a password for each,
 re-implement them in C, and (bonus) patch them to accept any password.
 
-| File / folder | What it is |
-|---|---|
-| `level1/ level2/ level3/` | `password` + `source.c` for each binary (mandatory part) |
-| `binary/` | the three original binaries, as given on the intra |
-| `bonus/patch.sh` | patches copies of the binaries so they accept any key |
-| `bonus/PATCHES.md` | every patched byte explained |
-| `Dockerfile`, `docker-compose.yml`, `Makefile` | the evaluation environment |
-| `tester/` | the web manual and its server |
+| Role | File / folder | What it is |
+|---|---|---|
+| Mandatory | `level1/ level2/ level3/` | `password` + `source.c` for each binary |
+| Mandatory | `binary/` | the three original binaries, as given on the intra |
+| Bonus | `bonus/patch.sh` | patches copies of the binaries so they accept any key |
+| Bonus | `bonus/PATCHES.md` | every patched byte explained |
+| Environment | `Dockerfile`, `docker-compose.yml`, `Makefile` | the evaluation environment |
+| Tester | `tester/` | the web manual and its server |
 
 ## Why Docker
 
