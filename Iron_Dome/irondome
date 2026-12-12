@@ -387,17 +387,18 @@ class ProcessMonitor:
         self.cpu_limit = cpu_limit / 100                # fraction of one core
         self.ignore = ignore                            # pids not to judge
         self.hz = os.sysconf("SC_CLK_TCK")
+        self.cpus = os.cpu_count() or 1
         self.state = {}                                 # (pid, start) -> data
-        self.last = time.monotonic()
 
     @staticmethod
     def sample(pid):
-        """(start time, name, parent, cpu ticks, bytes read from disk)."""
+        """(start time, name, parent, cpu ticks, threads, bytes read from disk)."""
         raw = read_text(f"/proc/{pid}/stat")
         name = raw[raw.index("(") + 1:raw.rindex(")")]
         fields = raw[raw.rindex(")") + 2:].split()
         ppid = int(fields[1])
         cpu = int(fields[11]) + int(fields[12])          # utime + stime
+        threads = int(fields[17])
         start = int(fields[19])
         disk = 0
         try:
@@ -406,7 +407,7 @@ class ProcessMonitor:
                     disk = int(line.split()[1])
         except OSError:
             pass                            # still judged for crypto activity
-        return start, name, ppid, cpu, disk
+        return start, name, ppid, cpu, threads, disk
 
     @staticmethod
     def describe(pid, name):
@@ -432,35 +433,39 @@ class ProcessMonitor:
         return None
 
     def scan(self):
-        now = time.monotonic()
-        elapsed = max(now - self.last, 0.001)
-        self.last = now
         ignored = {pid for pid in self.ignore() if pid}
         samples = {}
         for entry in os.listdir("/proc"):
             if not entry.isdigit() or int(entry) in ignored:
                 continue
             try:
-                start, name, ppid, cpu, disk = self.sample(int(entry))
+                start, name, ppid, cpu, threads, disk = self.sample(int(entry))
             except (OSError, ValueError, IndexError):
                 continue                    # process gone or not readable
-            samples[(int(entry), start)] = (name, ppid, cpu, disk)
+            # The time of this very reading: reading all of /proc takes a
+            # while, so the interval differs a little from process to process.
+            samples[(int(entry), start)] = (name, ppid, cpu, threads, disk, time.monotonic())
         # When a parent collects a finished child, Linux adds the child's I/O
         # counters to the parent's: that jump is not the parent reading.
         dead = set(self.state) - set(samples)
         reaped = {self.state[key]["ppid"] for key in dead}
         for key in dead:
             del self.state[key]
-        for key, (name, ppid, cpu, disk) in samples.items():
+        for key, (name, ppid, cpu, threads, disk, when) in samples.items():
             pid = key[0]
             data = self.state.get(key)
             if data is None:
-                self.state[key] = {"cpu": cpu, "disk": disk, "ppid": ppid,
+                self.state[key] = {"cpu": cpu, "disk": disk, "ppid": ppid, "when": when,
                                    "hist": collections.deque(maxlen=WINDOW)}
                 continue
+            elapsed = max(when - data["when"], 0.001)
             read = 0 if pid in reaped else disk - data["disk"]
-            data["hist"].append((read / elapsed, (cpu - data["cpu"]) / self.hz / elapsed))
-            data["cpu"], data["disk"], data["ppid"] = cpu, disk, ppid
+            # CPU time is counted in whole ticks (1/hz s), so a process that
+            # used one core all the time can show 101 %. It cannot use more
+            # cores than it has threads, nor than the machine has.
+            usage = min((cpu - data["cpu"]) / self.hz / elapsed, threads, self.cpus)
+            data["hist"].append((read / elapsed, usage))
+            data["cpu"], data["disk"], data["ppid"], data["when"] = cpu, disk, ppid, when
             if len(data["hist"]) == WINDOW:
                 self.judge(pid, name, data["hist"])
 
@@ -622,13 +627,17 @@ class Daemon:
             except Exception as e:   # never stop: report and go on
                 log.error("unexpected error: %s: %s", type(e).__name__, e)
                 time.sleep(TICK)
-        if self.backup_pid:          # its .partial folder is removed next time
+        if self.backup_running():    # its .partial folder is removed next time
             os.kill(self.backup_pid, signal.SIGTERM)
-            os.waitpid(self.backup_pid, 0)
-            log.info("backup in progress interrupted")
+            _, status = os.waitpid(self.backup_pid, 0)
+            # It may have ended on its own between the check and the kill
+            if os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGTERM:
+                log.info("backup in progress interrupted")
         log.info("stopped")
 
-    def backups(self):
+    def backup_running(self):
+        """Collect the backup child if it has ended. A finished backup is only
+        collected here, so backup_pid alone does not mean it is running."""
         if self.backup_pid:
             try:
                 pid, _ = os.waitpid(self.backup_pid, os.WNOHANG)
@@ -636,6 +645,12 @@ class Daemon:
                 pid = self.backup_pid
             if pid:
                 self.backup_pid = None
+        return self.backup_pid is not None
+
+    def backups(self):
+        self.backup_running()
+        if not self.running:         # stopping: do not start one only to kill it
+            return
         if self.next_backup is None or time.monotonic() < self.next_backup:
             return
         self.next_backup = time.monotonic() + self.args.backup_interval

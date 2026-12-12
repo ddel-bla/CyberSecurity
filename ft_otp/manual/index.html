@@ -134,6 +134,10 @@ Key was successfully saved in ft_otp.key.
     <div class="cmd"><pre><span class="p">$ </span>./ft_otp                                  <span class="c"># error: one of the arguments -g -k -q is required</span>
 <span class="p">$ </span>./ft_otp -g manual/samples/key.hex -k ft_otp.key   <span class="c"># error: -k not allowed with -g</span>
 <span class="p">$ </span>./ft_otp -k                               <span class="c"># error: -k expects one argument</span></pre></div>
+
+    <h3>Output closed early</h3>
+    <div class="cmd"><pre><span class="p">$ </span>./ft_otp -q manual/samples/key.hex | head -4; echo "exit ${PIPESTATUS[0]}"   <span class="c"># 4 lines, no "Broken pipe" error, exit 141</span>
+<span class="p">$ </span>./ft_otp -k ft_otp.key | head -0; echo "exit ${PIPESTATUS[0]}"             <span class="c"># nothing at all, exit 141</span></pre></div>
   </section>
 
   <!-- ================================================================== -->
@@ -277,7 +281,7 @@ Key was successfully saved in ft_otp.key.
         <li><label><input type="checkbox"><span>The password matches an independent reference (the live check above, or <code>oathtool --totp</code>).</span></label></li>
         <li><label><input type="checkbox"><span>The password changes over time (after <code>sleep 60</code> it is different).</span></label></li>
         <li><label><input type="checkbox"><span>Uses the HOTP algorithm (RFC 4226): see section 4.</span></label></li>
-        <li><label><input type="checkbox"><span>Errors are handled: missing file, key in clear, modified file, wrong options.</span></label></li>
+        <li><label><input type="checkbox"><span>Errors are handled: missing file, key in clear, modified file, wrong options, output closed early (<code>| head</code>).</span></label></li>
         <li><label><input type="checkbox"><span>Bonus: <code>-q</code> saves a key (random if omitted) and prints a QR that carries the <em>key</em> (not the code) to enroll it in an authenticator app.</span></label></li>
       </ul>
     </div>

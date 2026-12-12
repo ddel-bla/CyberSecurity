@@ -47,14 +47,14 @@
     <div class="card"><b class="t">Expected</b>What an OK and a KO answer look like.</div>
     <div class="card"><b class="t">Answer</b>Green <b>✓ OK</b> or red <b>✗ KO</b> with the line that decided
       it; <b>Show full output</b> shows everything the command printed.</div>
-    <div class="card"><b class="t">Break</b>The same check against a <em>wrong</em> submission: it must
-      give KO. A check is only worth something if it can fail.</div>
+    <div class="card"><b class="t">Wrong keys</b>The counter-check: the keys that must <em>not</em>
+      work (near misses, wrong prefixes, garbage) really do not. Also OK when it behaves as it must.</div>
   </div>
-  <div class="note"><strong>Why the Break steps matter.</strong> A test fed only with the right
-     password and some garbage cannot tell a real re-implementation from a program that just
-     compares the input with the known password: both answer those two correctly. The
-     <em>source.c</em> test therefore also uses alternative passwords that only the real algorithm
-     accepts, and its Break step proves it by catching such a fake.</div>
+  <div class="note"><strong>Why the wrong keys matter.</strong> "The right key opens it" is only
+     half of a crackme: a binary, a <em>source.c</em> or a patch that said <code>Good job.</code> to
+     everything would pass it too. Each test is therefore paired with the same check on keys that
+     must fail, chosen next to the right ones (one character off, one digit off, a wrong prefix), so
+     a sloppy comparison cannot slip through.</div>
   <p class="sub">The commands run as the unprivileged user <code>rev</code> (the binaries come from
      outside, so never as root). For a shell in the container: <code>make shell</code>.</p>
 
@@ -63,18 +63,18 @@
   <p class="sub">For each level: the submitted <code>password</code> opens the original binary, a wrong
      one does not, and <code>source.c</code> behaves exactly like the binary.</p>
 
-  <h3>What the source.c test feeds to both programs</h3>
-  <p class="sub"><code>rev-compare</code> compiles <code>source.c</code> (32-bit for level1 and level2, like
-     the originals), gives both programs the same inputs and compares <b>everything they print and
-     their exit code</b>:</p>
+  <h3>The keys the tests use</h3>
+  <p class="sub">The same lists everywhere (<code>tester/bin/revkeys.py</code>). <code>rev-compare</code>
+     compiles <code>source.c</code> (32-bit for level1 and level2, like the originals), gives both
+     programs the same keys and compares <b>everything they print and their exit code</b>.</p>
   <table>
-    <tr><th>Input</th><th>Example</th><th>Why</th></tr>
-    <tr><td>The submitted password</td><td><code>00101108097098101114101</code></td><td>The obvious one: <code>Good job.</code></td></tr>
+    <tr><th></th><th>Keys</th><th>Example</th><th>Why</th></tr>
+    <tr><td rowspan="3"><b>Valid</b><br>the original says <code>Good job.</code></td><td>The submitted password</td><td><code>00101108097098101114101</code></td><td>The obvious one.</td></tr>
     <tr><td>Other valid passwords</td><td><code>00357108097098101114101</code><br><code>00101108+97098101114101</code><br><code>42298298298298298298298</code></td><td>Only the real algorithm accepts them: <code>(char)357</code> = 357 − 256 = 101 = <code>e</code>, <code>atoi()</code> accepts a sign. A program that compares with the known password refuses them.</td></tr>
-    <tr><td>Too long</td><td><code>00101108097098101114101999</code></td><td><code>scanf("%23s")</code> never reads what follows: still <code>Good job.</code></td></tr>
-    <tr><td>Near misses</td><td><code>00101108097098101114100</code>, <code>__stack_check_</code></td><td>Last group wrong; a prefix match instead of <code>strcmp</code>.</td></tr>
-    <tr><td>Wrong prefix</td><td><code>01101108097098101114101</code>, <code>24042…</code></td><td>Each guard on <code>input[0]</code> and <code>input[1]</code>.</td></tr>
-    <tr><td>Garbage</td><td><code>wrong_123</code>, empty, <code>0</code>, <code>42</code>, 40 × <code>A</code></td><td><code>Nope.</code> with the right exit code: 0 in level1, 1 in level2 and level3 (<code>exit(1)</code> in the failure function).</td></tr>
+    <tr><td>Too long</td><td><code>00101108097098101114101999</code></td><td><code>scanf("%23s")</code> never reads what follows.</td></tr>
+    <tr><td rowspan="3"><b>Wrong</b><br>the original says <code>Nope.</code></td><td>Near misses</td><td><code>__stack_check_</code>, <code>__stack_chec</code>, <code>00101108097098101114100</code>, <code>42042042042042042042043</code></td><td>One character or one digit off: a prefix match instead of <code>strcmp</code>, or a sloppy group conversion, would accept them.</td></tr>
+    <tr><td>Wrong prefix</td><td><code>01101108097098101114101</code>, <code>24042…</code>, <code>00</code>, <code>42</code></td><td>Each guard on <code>input[0]</code> and <code>input[1]</code>; a prefix alone builds a key of one character.</td></tr>
+    <tr><td>Garbage</td><td><code>wrong_123</code>, empty, <code>0</code>, 40 × <code>A</code></td><td>Refused with the right exit code: 0 in level1, 1 in level2 and level3 (<code>exit(1)</code> in the failure function).</td></tr>
   </table>
 
   <div class="row"><button type="button" data-runall="mandatory">Run all mandatory tests</button><span class="sum" id="sum-mandatory"></span></div>
@@ -123,7 +123,7 @@
   </table>
   <div class="note"><strong>patch.sh only touches the originals.</strong> Before writing it checks the
      sha256 of each binary and the original bytes at every offset; if anything differs it stops
-     without writing. The first test below shows its output; its Break feeds it a modified binary.</div>
+     without writing. The first test below shows its output; its counter-check feeds it a modified binary.</div>
 
   <div class="row"><button type="button" data-runall="bonus">Run all bonus tests</button><span class="sum" id="sum-bonus"></span></div>
   <div id="g-bonus"></div>
@@ -134,8 +134,9 @@
   <pre>make shell                                   # or: docker exec -it reverse_me bash
 
 cat level1/password | ./binary/level1        # try the submitted password
-rev-compare level2                           # source.c vs the original, input by input
-rev-compare level2 tester/fake/level2.c      # the same against a fake: must report DIFF
+rev-wrong level2                             # the wrong keys: all refused?
+rev-compare level2                           # source.c vs the original, valid keys
+rev-compare level2 --wrong                   # source.c vs the original, wrong keys
 sh bonus/patch.sh                            # write bonus/patched/*
 rev-anykey bonus/patched/level3              # any key accepted?
 objdump -d -M intel binary/level2 | less     # read the disassembly
@@ -149,7 +150,7 @@ gdb ./binary/level3                          # break on strcmp, inspect the key<
     <li><code>bonus/PATCHES.md</code> — every patched byte explained</li>
     <li><code>binary/</code> — the three original binaries (as given on the intra)</li>
     <li><code>Dockerfile · docker-compose.yml · Makefile</code> — the evaluation environment</li>
-    <li><code>tester/</code> — this manual and its server; <code>tester/bin/</code> the tools <code>rev-compare</code> and <code>rev-anykey</code>; <code>tester/fake/</code> the wrong re-implementations used by the Break steps</li>
+    <li><code>tester/</code> — this manual and its server; <code>tester/bin/</code> the tools <code>rev-compare</code>, <code>rev-wrong</code> and <code>rev-anykey</code>, and the key lists they share (<code>revkeys.py</code>); <code>tester/fake/</code> fake re-implementations used in the notes to show <code>rev-compare</code> catches them</li>
     <li><code>README.md</code> — how to start</li>
   </ul>
 
@@ -194,44 +195,43 @@ async function runLvl(id) {
 
 // ---------- tests ----------
 // Each test: id (the check in tester/server.py), title, description, what OK and
-// KO look like, and optionally a Break: another check that must give KO.
+// KO look like, and its counter-check: the same idea with keys (or an input)
+// that must NOT work. Both give OK when the submission behaves as it must.
+const refused = l => `<code>Nope.</code> and <code>exit ${l.exit}</code>${l.exit ? " (<code>exit(1)</code> in the failure function)" : ""}`;
 const MANDATORY = LEVELS.map(l => ({group: l, tests: [
   {id: `${l.id}_password`, title: "The submitted password works",
    desc: `<code>${l.id}/password</code> is fed to the untouched binary.`,
    ok: `<code>Good job.</code> and <code>exit 0</code>`, ko: "<code>Nope.</code>",
-   nobreak: "It runs the original binary with the submitted file; the next two tests cover the wrong cases."},
-  {id: `${l.id}_wrong`, title: "A wrong password is refused",
-   desc: "A key that cannot be right.",
-   ok: `<code>Nope.</code> and <code>exit ${l.exit}</code>${l.exit ? " (<code>exit(1)</code> in the failure function)" : ""}`,
-   ko: "<code>Good job.</code>",
-   nobreak: "It only checks the original binary, which is not part of the solution; nothing in the submission can make it fail."},
+   counter: {id: `${l.id}_password_wrong`,
+     text: `The wrong keys of the table above, one by one: each must be refused, ${refused(l)}.
+            Proves the right key is the one that opens it, not any key.`}},
   {id: `${l.id}_source`, title: "source.c behaves exactly like the binary",
-   desc: `Compiles <code>${l.id}/source.c</code> and compares output and exit code with the original on every input of the table above.`,
-   ok: "every line <code>ok</code>, then <code>RESULT: identical on all N inputs</code>",
+   desc: `Compiles <code>${l.id}/source.c</code> and compares output and exit code with the original on the valid keys of the table above${l.id === "level1" ? "" : ", alternative passwords included"}.`,
+   ok: "every line <code>ok</code>, then <code>RESULT: identical on all N keys</code>",
    ko: "a <code>DIFF</code> line, or <code>does not compile</code>",
-   brk: {id: `${l.id}_source_fake`,
-     text: `The same comparison with <code>tester/fake/${l.id}.c</code>, a convincing fake: same prompt, same
-            messages and exit codes, right on the password and on garbage, but ${l.id === "level1"
-            ? "it compares only the first 13 characters (<code>strncmp</code>), so <code>__stack_check_</code> is accepted"
-            : "it only compares the input with the known password, so the other valid passwords are refused"}.
-            It must give <b>KO</b>.`}},
+   counter: {id: `${l.id}_source_wrong`,
+     text: `The same comparison on the wrong keys: <code>source.c</code> must refuse them exactly like the
+            original (same messages, same exit code). Catches a re-implementation that is too permissive,
+            e.g. a prefix comparison${l.id === "level1" ? " that accepts <code>__stack_check_</code>" : ""}.`}},
 ]}));
 const BONUS = [{group: null, tests: [
   {id: "patch_run", title: "patch.sh runs cleanly",
    desc: "Checks the sha256 of each original and the bytes at every offset, then writes <code>bonus/patched/*</code>.",
    ok: "one line per patched offset and <code>level1: 6</code>, <code>level2: 12</code>, <code>level3: 15 bytes changed</code>",
    ko: "<code>is not the original binary (sha256 mismatch)</code> or <code>ERROR at 0x…: expected […], found […]</code>",
-   brk: {id: "patch_run_modified",
-     text: "Copies the originals, appends one byte to <code>level1</code> and runs <code>patch.sh</code> on them: it must refuse (<b>KO</b>, <code>sha256 mismatch</code>) and write nothing."}},
+   counter: {id: "patch_run_modified",
+     text: "Copies the originals, appends one byte to <code>level1</code> and runs <code>patch.sh</code> on them: it must refuse (<code>sha256 mismatch</code>) and write nothing. Refusing is the OK here."}},
   ...LEVELS.map(l => ({id: `${l.id}_patch`, title: `${l.name}: the patched binary accepts any key`,
-   desc: `<code>bonus/patched/${l.id}</code> gets an empty key, garbage, wrong prefixes, a too long key and the real password.`,
-   ok: "every line <code>ok</code>, then <code>RESULT: all 7 keys accepted</code>",
+   desc: `<code>bonus/patched/${l.id}</code> gets every wrong key of the table above, plus the real password.`,
+   ok: "every line <code>ok</code>, then <code>RESULT: all N keys accepted</code>",
    ko: "a <code>NO</code> line: that key is still refused",
-   brk: {id: `${l.id}_patch_orig`,
-     text: `The same keys on the original <code>binary/${l.id}</code>: it must give <b>KO</b> (only the real password passes). This shows the OK above comes from the patch, not from the chosen keys.`}})),
+   counter: {id: `${l.id}_patch_wrong`,
+     text: `The same wrong keys on the untouched <code>binary/${l.id}</code>: all refused. So the OK above
+            comes from the patch, not from keys that would work anyway.`}})),
 ]}];
 
 let COMMANDS = {};
+const RESULTS = {};
 function stepRun(id, label) {
   return `<div class="row"><button class="small run" type="button" data-check="${id}">${label}</button></div>
           <pre class="cmd" data-cmd="${id}">…</pre>`;
@@ -242,10 +242,8 @@ function stepAnswer(id) {
           <pre class="out" data-out="${id}"></pre>`;
 }
 function renderTest(t) {
-  const brk = t.brk
-    ? `<p>${t.brk.text}</p>${stepRun(t.brk.id, "Run the break")}${stepAnswer(t.brk.id)}`
-    : `<p class="look"><b>No break for this test.</b> ${t.nobreak}</p>`;
-  return `<div class="test" data-test="${t.id}">
+  const counter = `<p>${t.counter.text}</p>${stepRun(t.counter.id, "Run the wrong keys")}${stepAnswer(t.counter.id)}`;
+  return `<div class="test" data-test="${t.id}" data-pair="${t.id} ${t.counter.id}">
     <div class="test-head"><div><h4>${t.title}</h4><p>${t.desc}</p></div>
       <span class="badge wait" data-badge="${t.id}">not run</span></div>
     <div class="tstep"><span class="lbl">Run</span><div>${stepRun(t.id, "Run here")}</div></div>
@@ -253,7 +251,7 @@ function renderTest(t) {
       <div class="outcome ok"><b>OK</b><span>${t.ok}</span></div>
       <div class="outcome ko"><b>KO</b><span>${t.ko}</span></div></div></div>
     <div class="tstep"><span class="lbl">Answer</span><div>${stepAnswer(t.id)}</div></div>
-    <div class="tstep break"><span class="lbl">Break</span><div>${brk}</div></div>
+    <div class="tstep counter"><span class="lbl">Wrong keys</span><div>${counter}</div></div>
   </div>`;
 }
 function renderGroups(target, groups) {
@@ -285,7 +283,7 @@ async function runCheck(id) {
   v.querySelector(".lines").textContent = "running…";
   let d;
   try { d = await (await fetch("/api/check/" + id, {cache: "no-store"})).json(); }
-  catch (e) { d = {passed: false, result: "KO", expect: "OK", output: String(e), command: "", exit_code: -1}; }
+  catch (e) { d = {passed: false, result: "KO", output: String(e), command: "", exit_code: -1}; }
   // rev-compare / rev-anykey: the differing lines and the RESULT; else the key lines
   const all = d.output.split("\n").map(l => l.replace("Please enter key: ", "").trim());
   const result = all.filter(l => l.startsWith("RESULT:"));
@@ -293,15 +291,20 @@ async function runCheck(id) {
     ? [...all.filter(l => /^(DIFF|NO) /.test(l)).slice(0, 3), ...result]
     : all.filter(l => KEY.test(l)).slice(-4);
   v.className = "verdict " + (d.passed ? "pass" : "fail");
-  v.querySelector(".w").textContent = (d.passed ? "✓ " : "✗ ") + d.result +
-    (d.expect === "KO" ? (d.passed ? ", as it must" : ", should be KO") : "");
+  v.querySelector(".w").textContent = (d.passed ? "✓ " : "✗ ") + d.result;
   v.querySelector(".lines").innerHTML = lines.map(l => `<code>${esc(l)}</code>`).join("<br>") || "";
   out.textContent = `$ ${d.command}\nexit code ${d.exit_code}\n\n${d.output}`;
   show.hidden = false;
   test.classList.remove("running"); btn.disabled = false;
-  // the badge of a test reflects its own check (the break has its own banner)
-  const badge = document.querySelector(`[data-badge="${id}"]`);
-  if (badge) { badge.className = "badge " + (d.passed ? "ok" : "bad"); badge.textContent = d.passed ? "✓ OK" : "✗ KO"; }
+  // the badge of a test sums up its two checks: OK only when the right key
+  // and the wrong keys have both been run and both behave as they must
+  RESULTS[id] = d.passed;
+  const [main, counter] = test.dataset.pair.split(" ");
+  const badge = test.querySelector("[data-badge]");
+  const a = RESULTS[main], b = RESULTS[counter];
+  if (a === false || b === false) { badge.className = "badge bad"; badge.textContent = "✗ KO"; }
+  else if (a && b) { badge.className = "badge ok"; badge.textContent = "✓ OK"; }
+  else { badge.className = "badge wait"; badge.textContent = "half run"; }
   return d.passed;
 }
 document.addEventListener("click", e => {
@@ -323,7 +326,7 @@ document.querySelectorAll("[data-runall]").forEach(btn => btn.addEventListener("
     if (await runCheck(id)) good++;
   }
   sum.className = "sum " + (good === ids.length ? "pass" : "fail");
-  sum.textContent = `${good} / ${ids.length} as expected (tests and breaks)`;
+  sum.textContent = `${good} / ${ids.length} OK (right keys and wrong keys)`;
   btn.disabled = false;
 }));
 

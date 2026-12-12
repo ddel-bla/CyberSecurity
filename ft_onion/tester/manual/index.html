@@ -50,10 +50,8 @@ manual  ── localhost:8080 ─┘  (Tor client) ══ G ═══ M ══�
 <span class="m">                               curl, ssh      └ client: 3 ─┘</span>
 <span class="m">                                                          └─── service: 4 ───┘</span>
 
-<span class="m">G guard · M middle · RP rendezvous point, chosen by the client. Both sides connect out and meet at the RP:
-neither knows the other's IP. The service adds one relay more than the client, so even a malicious RP is 3 relays
-away from it. No exit relay: the traffic never leaves Tor. The containers are on different Docker networks and
-ft_onion publishes no port: Tor is the only way in.</span></div>
+<span class="m">G guard · M middle · RP rendezvous point. No exit relay: the traffic never leaves Tor. The containers are on
+different Docker networks and ft_onion publishes no port: Tor is the only way in.</span></div>
 
   <!-- ================================================================== -->
   <section id="open">
@@ -76,13 +74,10 @@ ft_onion publishes no port: Tor is the only way in.</span></div>
     <h3>B. Using the real .onion address in your browser</h3>
     <div class="table-wrap"><table>
       <tr><th>Browser</th><th>How</th></tr>
-      <tr><td>Firefox <span class="tag yes">tested</span></td><td>Settings → Network Settings → <i>Manual proxy configuration</i>: SOCKS Host <code>127.0.0.1</code>, Port <code>9050</code>, <code>SOCKS v5</code>, and tick <b>Proxy DNS when using SOCKS v5</b>. Then open the <code>.onion</code> address. Set it back to "No proxy" after the evaluation.</td></tr>
+      <tr><td>Firefox <span class="tag yes">tested</span></td><td>Settings → Network Settings → <i>Manual proxy configuration</i>: SOCKS Host <code>127.0.0.1</code>, Port <code>9050</code>, <code>SOCKS v5</code>, and tick <b>Proxy DNS when using SOCKS v5</b> (required: only Tor can resolve a <code>.onion</code> name). Then open the <code>.onion</code> address. Set it back to "No proxy" after the evaluation.</td></tr>
       <tr><td>Tor Browser</td><td>If it is already installed, just paste the address: it has its own Tor client.</td></tr>
       <tr><td>Chrome / Edge <span class="tag no">blocked</span></td><td>They refuse <code>.onion</code> addresses even through a SOCKS proxy (<code>ERR_BLOCKED_BY_CLIENT</code>). Use the gateway (A) instead.</td></tr>
     </table></div>
-    <div class="note info"><strong>Why the DNS option matters:</strong> a <code>.onion</code>
-       name does not exist in the normal DNS. With SOCKS v5 + remote DNS, the browser sends the
-       name to Tor, which is the only one able to find the service.</div>
   </section>
 
   <!-- ================================================================== -->
@@ -119,21 +114,11 @@ ft_onion publishes no port: Tor is the only way in.</span></div>
        (section 5) still passes: it proves there is no direct path, not that the service is up.</div>
 
     <h3>What the <i>Run here</i> button does</h3>
-    <p>The same as the manual command, but the tester types it for you. For example, with the test
-       <em>Static page: no POST</em>:</p>
-    <ol class="flow">
-      <li>You click <b>Run here</b>.</li>
-      <li>The page sends the tester only the name of the test: <code>http_post</code>.</li>
-      <li>The tester finds that name in its list of tests (<code>tester/server.py</code>) and runs the
-          command written there, the same one the card shows for the terminal:
-          <code>onion-curl -sS -i -X POST /nope</code>, through Tor.</li>
-      <li>It compares the answer with the expected one: <code>HTTP 405</code> means OK, anything
-          else (or no answer in <span class="t-timeout">30</span> s) means KO.</li>
-      <li>The page shows ✓ OK or ✗ KO in the <b>Answer</b> banner, with the line that decided it; <b>Show full output</b> shows
-          the exact command and everything it printed.</li>
-    </ol>
-    <p>The page only sends a name, so it cannot make the tester run any other command. To see the
-       raw answer the page receives:</p>
+    <p>It runs exactly the command shown on the card, inside the tester and through Tor, and
+       compares the answer with the expected one. The page only sends the name of the test
+       (e.g. <code>http_post</code>), so it cannot make the tester run any other command;
+       <b>Show full output</b> shows the command and everything it printed. To see the raw answer
+       the page receives:</p>
     <div class="cmd"><pre><span class="p">$ </span>curl -s http://localhost:8080/api/check/http_post</pre></div>
 
     <h3>Shortcuts</h3>
@@ -238,35 +223,18 @@ ft_onion publishes no port: Tor is the only way in.</span></div>
     <p class="lead">sshd listens on <code>127.0.0.1:4242</code>; Tor forwards port 4242 of the
        <code>.onion</code> address to it. Every setting below is in <code>sshd_config</code>.</p>
 
-    <h3>What the bonus is</h3>
-    <p>The mandatory part only asks for SSH on port 4242. The bonus is to <b>harden</b> it: anyone
-       who knows the <code>.onion</code> address can reach that port, from anywhere and anonymously,
-       so sshd itself has to decide who gets in, how, with which cryptography and what they may do
-       once inside. Through Tor every client arrives as <code>127.0.0.1</code>, so nothing can be
-       filtered by IP: every protection lives in <code>sshd_config</code>.</p>
-    <p>A connection meets the checks in this order. The order explains the tests: a weak cipher is
-       refused at step 2, before any user or key is even looked at.</p>
-
-  <div class="diagram"><span class="m">client ──► Tor ──► </span><span class="a">sshd</span><span class="m"> 127.0.0.1:4242</span>
-                   │
-                   ├─ 1 connection    <span class="a">MaxStartups 3:50:10</span>, <span class="a">LoginGraceTime 20</span>     <span class="m">floods and slow clients dropped</span>
-                   ├─ 2 key exchange  <span class="a">KexAlgorithms</span>, <span class="a">Ciphers</span>, <span class="a">HostKeyAlgorithms</span>  <span class="m">old crypto: "no matching …"</span>
-                   ├─ 3 user          <span class="a">AllowUsers onion</span>, <span class="a">PermitRootLogin no</span>       <span class="m">root and any other user refused</span>
-                   ├─ 4 method        <span class="a">AuthenticationMethods publickey</span>            <span class="m">a password is never offered</span>
-                   │                  <span class="a">MaxAuthTries 3</span>, <span class="a">StrictModes yes</span>
-                   └─ 5 session       <span class="a">DisableForwarding yes</span>, no sftp             <span class="m">no tunnels, shell only</span>
-                                      <span class="a">ClientAlive 300 × 2</span>, <span class="a">MaxSessions 2</span>         <span class="m">idle sessions closed at 10 min</span>
-<span class="m">
-Every login is logged with the fingerprint of the key used (LogLevel VERBOSE).</span></div>
+    <p>The mandatory part only asks for SSH on port 4242; the bonus is to <b>harden</b> it. Each
+       row lists the settings and the tests that prove them. Why each setting is there is explained
+       in <code>notes/ft_onion.md</code>.</p>
 
     <div class="table-wrap"><table>
-      <tr><th>Goal</th><th>Settings</th><th>Why</th><th>Tested in</th></tr>
-      <tr><td>Only modern cryptography</td><td><code>KexAlgorithms</code> sntrup761x25519 (post-quantum hybrid), curve25519 · <code>Ciphers</code> chacha20-poly1305, aes-gcm · <code>HostKeyAlgorithms</code>, <code>PubkeyAcceptedAlgorithms</code> ssh-ed25519</td><td>Classic Diffie-Hellman, CBC ciphers and RSA/SHA-1 have known weaknesses; a client cannot downgrade the connection to them.</td><td>Negotiated algorithms · Weak cipher · Old key exchange</td></tr>
-      <tr><td>Only one user, never root</td><td><code>AllowUsers onion</code> · <code>PermitRootLogin no</code></td><td>A whitelist: any other account is refused even if it exists. Root would be full control of the container.</td><td>Root login</td></tr>
-      <tr><td>Keys, never passwords</td><td><code>AuthenticationMethods publickey</code> · <code>PasswordAuthentication no</code> · <code>KbdInteractiveAuthentication no</code> · <code>UsePAM no</code> · account password <code>*</code></td><td>Without passwords there is nothing to guess: brute force is not possible. The account has no password at all, as a second layer.</td><td>Login with the key · Password login · No password exists at all</td></tr>
-      <tr><td>Limit brute force and floods</td><td><code>MaxAuthTries 3</code> · <code>LoginGraceTime 20</code> · <code>MaxStartups 3:50:10</code> · <code>MaxSessions 2</code></td><td>Since IPs cannot be banned (all are <code>127.0.0.1</code>), the limits are per connection and on unauthenticated connections.</td><td>Brute force and denial of service limits</td></tr>
-      <tr><td>No pivoting once inside</td><td><code>DisableForwarding yes</code> · no <code>sftp</code> subsystem · <code>PermitUserEnvironment no</code></td><td>The server cannot be used as a proxy into the container or the Tor network, and the user cannot change how sshd runs.</td><td>Port forwarding</td></tr>
-      <tr><td>Less exposure, more trace</td><td><code>StrictModes yes</code> · <code>ClientAliveInterval 300</code> × <code>ClientAliveCountMax 2</code> · <code>DebianBanner no</code> · <code>LogLevel VERBOSE</code></td><td>Keys writable by others are refused, idle sessions are closed, the Debian version is hidden and every login records the key fingerprint.</td><td>Key file permissions … · Negotiated algorithms · Watch</td></tr>
+      <tr><th>Goal</th><th>Settings</th><th>Tested in</th></tr>
+      <tr><td>Only modern cryptography</td><td><code>KexAlgorithms</code> sntrup761x25519 (post-quantum hybrid), curve25519 · <code>Ciphers</code> chacha20-poly1305, aes-gcm · <code>HostKeyAlgorithms</code>, <code>PubkeyAcceptedAlgorithms</code> ssh-ed25519</td><td>Negotiated algorithms · Non-AEAD cipher · Old key exchange</td></tr>
+      <tr><td>Only one user, never root</td><td><code>AllowUsers onion</code> · <code>PermitRootLogin no</code></td><td>Root login</td></tr>
+      <tr><td>Keys, never passwords</td><td><code>AuthenticationMethods publickey</code> · <code>PasswordAuthentication no</code> · <code>KbdInteractiveAuthentication no</code> · <code>UsePAM no</code> · account password <code>*</code></td><td>Login with the key · Password login · No password exists at all</td></tr>
+      <tr><td>Limit brute force and floods</td><td><code>MaxAuthTries 3</code> · <code>LoginGraceTime 20</code> · <code>MaxStartups 3:50:10</code> · <code>MaxSessions 2</code></td><td>Brute force and denial of service limits</td></tr>
+      <tr><td>No pivoting once inside</td><td><code>DisableForwarding yes</code> · no <code>sftp</code> subsystem · <code>PermitUserEnvironment no</code></td><td>Port forwarding</td></tr>
+      <tr><td>Less exposure, more trace</td><td><code>StrictModes yes</code> · <code>ClientAliveInterval 300</code> × <code>ClientAliveCountMax 2</code> · <code>DebianBanner no</code> · <code>LogLevel VERBOSE</code></td><td>Key file permissions … · Negotiated algorithms · Watch</td></tr>
     </table></div>
     <h3>Tests</h3>
     <div class="row-btns"><button class="btn primary" type="button" data-runall="ssh">Run all SSH tests</button><span class="sum" id="sum-ssh"></span></div>
@@ -311,7 +279,7 @@ Every login is logged with the fingerprint of the key used (LogLevel VERBOSE).</
           <div class="verdict"><span class="v-icon"></span><span class="v-word"></span><div class="v-lines"><span class="idle">not run yet</span></div><span class="v-time"></span></div>
           <button class="linkbtn show" type="button" hidden>Show full output</button><pre class="out" hidden></pre></div></div>
         <div class="tstep break"><span class="lbl">5 · Break</span><div>
-          <p class="look"><b>No break for this test.</b> It reports what was negotiated, it does not refuse anything. Forcing an old algorithm is what <em>Weak cipher</em> and <em>Old key exchange</em> do, each with its own break.</p></div></div>
+          <p class="look"><b>No break for this test.</b> It reports what was negotiated, it does not refuse anything. Forcing an old algorithm is what <em>Non-AEAD cipher</em> and <em>Old key exchange</em> do, each with its own break.</p></div></div>
       </div>
 
       <div class="test" data-id="ssh_password">
@@ -379,14 +347,14 @@ Every login is logged with the fingerprint of the key used (LogLevel VERBOSE).</
       </div>
 
       <div class="test" data-id="ssh_cipher">
-        <div class="test-head"><div><h4>Weak cipher (aes128-cbc)</h4>
-          <p>Only AEAD ciphers: <code>Ciphers chacha20-poly1305, aes256-gcm, aes128-gcm</code>.</p></div>
+        <div class="test-head"><div><h4>Non-AEAD cipher (aes128-ctr)</h4>
+          <p>Only AEAD ciphers: <code>Ciphers chacha20-poly1305, aes256-gcm, aes128-gcm</code>. A default sshd accepts <code>aes128-ctr</code>, so only the <code>Ciphers</code> line refuses it. (A CBC cipher would prove nothing: OpenSSH 9.2 already refuses CBC by default.)</p></div>
           <span class="res">not run</span></div>
         <div class="tstep"><span class="lbl">1 · Watch</span><div>
-          <p class="look">Look for <code>Unable to negotiate with 127.0.0.1 port …: no matching cipher found. Their offer: aes128-cbc [preauth]</code></p></div></div>
+          <p class="look">Look for <code>Unable to negotiate with 127.0.0.1 port …: no matching cipher found. Their offer: aes128-ctr [preauth]</code></p></div></div>
         <div class="tstep"><span class="lbl">2 · Run</span><div>
           <div class="ways"><button class="btn primary run" type="button">Run here</button><span class="or">or the same command in a terminal:</span></div>
-          <div class="cmd sm"><pre><span class="p">$ </span>docker exec ft_onion_tester onion-ssh -o BatchMode=yes -c aes128-cbc -- true</pre></div></div></div>
+          <div class="cmd sm"><pre><span class="p">$ </span>docker exec ft_onion_tester onion-ssh -o BatchMode=yes -c aes128-ctr -- true</pre></div></div></div>
         <div class="tstep"><span class="lbl">3 · Expected</span><div>
           <div class="outcome ok"><b>OK</b><div><span><code>no matching cipher found</code>, and the list the server offers.</span></div></div>
           <div class="outcome ko"><b>KO</b><div><span>The connection is accepted with the weak cipher.</span></div></div>
@@ -395,7 +363,7 @@ Every login is logged with the fingerprint of the key used (LogLevel VERBOSE).</
           <div class="verdict"><span class="v-icon"></span><span class="v-word"></span><div class="v-lines"><span class="idle">not run yet</span></div><span class="v-time"></span></div>
           <button class="linkbtn show" type="button" hidden>Show full output</button><pre class="out" hidden></pre></div></div>
         <div class="tstep break"><span class="lbl">5 · Break</span><div>
-          <div class="br"><div><small>Break it: the test must give KO</small><div class="cmd sm"><pre><span class="p">$ </span>docker exec ft_onion sh -c '[ -f /etc/ssh/sshd_config.orig ] || cp /etc/ssh/sshd_config /etc/ssh/sshd_config.orig; sed -i "s/^Ciphers .*/&amp;,aes128-cbc/" /etc/ssh/sshd_config &amp;&amp; sshd -t &amp;&amp; kill -HUP $(cat /run/sshd.pid)'</pre></div></div>
+          <div class="br"><div><small>Break it: the test must give KO</small><div class="cmd sm"><pre><span class="p">$ </span>docker exec ft_onion sh -c '[ -f /etc/ssh/sshd_config.orig ] || cp /etc/ssh/sshd_config /etc/ssh/sshd_config.orig; sed -i "/^Ciphers /d" /etc/ssh/sshd_config &amp;&amp; sshd -t &amp;&amp; kill -HUP $(cat /run/sshd.pid)'</pre></div></div>
             <div><small>Restore it: OK again</small><div class="cmd sm"><pre><span class="p">$ </span>docker exec ft_onion sh -c 'mv /etc/ssh/sshd_config.orig /etc/ssh/sshd_config &amp;&amp; kill -HUP $(cat /run/sshd.pid)'</pre></div></div></div>
           <p class="look">Edits <code>/etc/ssh/sshd_config</code> inside the running container (the original is kept as <code>sshd_config.orig</code>), checks it with <code>sshd -t</code> and reloads sshd: the change applies at once and the repository is not touched. Restore puts the original back. <code>make re</code> also undoes it: it starts again from the image.</p></div></div>
       </div>
@@ -424,7 +392,7 @@ Every login is logged with the fingerprint of the key used (LogLevel VERBOSE).</
 
       <div class="test">
         <div class="test-head"><div><h4>No password exists at all</h4>
-          <p>Even if password login were enabled, the account has no password: <code>*</code> in <code>/etc/shadow</code> (set in the Dockerfile). <code>*</code> and not <code>!</code>: <code>!</code> locks the account and sshd would refuse the key too.</p></div>
+          <p>Even if password login were enabled, the account has no password: <code>*</code> in <code>/etc/shadow</code> (set in the Dockerfile).</p></div>
           <span class="res manual">terminal</span></div>
         <div class="tstep"><span class="lbl">Run</span><div>
           <div class="cmd sm"><pre><span class="p">$ </span>docker exec ft_onion grep onion /etc/shadow</pre></div></div></div>
@@ -452,15 +420,9 @@ Every login is logged with the fingerprint of the key used (LogLevel VERBOSE).</
 
     </div>
 
-    <div class="note info"><strong>Why no fail2ban:</strong> through Tor every client
-       appears as <code>127.0.0.1</code>, so banning by IP would ban everybody. The limits per
-       connection (<code>MaxAuthTries</code>, <code>MaxStartups</code>) and key-only login are what
-       protects the service, plus <code>HiddenServiceMaxStreams</code> in <code>torrc</code>.</div>
-    <div class="note info"><strong>About MACs:</strong> the three allowed ciphers are AEAD
-       (<code>chacha20-poly1305</code>, <code>aes-gcm</code>): they authenticate the data themselves
-       and the separate MAC is never used (<code>ssh -v</code> shows <code>MAC: &lt;implicit&gt;</code>).
-       So <code>ssh -m hmac-sha1</code> still connects, with an AEAD cipher: it is not a weak MAC
-       being accepted. The <code>MACs</code> line only matters if a non-AEAD cipher were allowed.</div>
+    <div class="note warn"><strong><code>ssh -m hmac-sha1</code> connects, and that is not a KO:</strong>
+       the allowed ciphers are AEAD and never use the separate MAC (<code>ssh -v</code> shows
+       <code>MAC: &lt;implicit&gt;</code>), so no weak MAC is being accepted.</div>
   </section>
 
   <!-- ================================================================== -->
@@ -567,13 +529,14 @@ Every login is logged with the fingerprint of the key used (LogLevel VERBOSE).</
     <h2><span class="num">7</span> Files of the repository</h2>
     <div class="table-wrap"><table>
       <tr><th>File</th><th>Role</th></tr>
-      <tr><td><code>index.html</code></td><td>The static page: a single file, no JavaScript, no external resources (nothing that could leak the visitor outside Tor).</td></tr>
-      <tr><td><code>nginx.conf</code></td><td>Web server on <code>127.0.0.1:80</code>, version hidden, security headers, only GET/HEAD, hidden files denied.</td></tr>
-      <tr><td><code>torrc</code></td><td>Publishes the hidden service: <code>.onion</code> ports 80 and 4242 forwarded to <code>127.0.0.1</code>. No SOCKS port, not a relay.</td></tr>
-      <tr><td><code>sshd_config</code></td><td>SSH on <code>127.0.0.1:4242</code>, hardened (section 4).</td></tr>
-      <tr><td><code>Dockerfile</code>, <code>entrypoint.sh</code></td><td>Image of the service: Debian + nginx + tor + openssh. Starts the three programs and stops the container if one of them stops.</td></tr>
-      <tr><td><code>docker-compose.yml</code>, <code>Makefile</code></td><td>Builds and starts the service and the tester, with separate networks and persistent volumes.</td></tr>
-      <tr><td><code>tester/</code></td><td>This tool: Tor client, gateway, manual, curl and ssh configured for Tor. The commands behind the <b>Run here</b> buttons are in <code>tester/server.py</code>.</td></tr>
+      <tr><td><code>index.html</code></td><td>The static page.</td></tr>
+      <tr><td><code>nginx.conf</code></td><td>Web server (section 3).</td></tr>
+      <tr><td><code>torrc</code></td><td>Publishes the hidden service.</td></tr>
+      <tr><td><code>sshd_config</code></td><td>SSH, hardened (section 4).</td></tr>
+      <tr><td><code>Dockerfile</code>, <code>entrypoint.sh</code></td><td>Image and start-up of the service.</td></tr>
+      <tr><td><code>docker-compose.yml</code>, <code>Makefile</code></td><td>Build and start the service and the tester.</td></tr>
+      <tr><td><code>tester/</code></td><td>The evaluation tool (this page), <b>not part of the service</b>. The commands behind the <b>Run here</b> buttons are in <code>tester/server.py</code>.</td></tr>
+      <tr><td><code>notes/ft_onion.md</code></td><td>Why each part is the way it is.</td></tr>
     </table></div>
     <div class="table-wrap"><table>
       <tr><th>Volume</th><th>Content</th></tr>

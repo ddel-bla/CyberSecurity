@@ -7,7 +7,7 @@ ransomware-like activity on Linux and writes its alerts to
 | File / folder | What it is |
 |---|---|
 | `irondome` | The program (Python 3, standard library only) |
-| `tools/test.sh` | The test suite: 51 checks of every required property |
+| `tools/test.sh` | The test suite: 59 checks of every required property |
 | `tools/ransomware.sh`, `tools/disk_reader.py` | Simulators used by the tests |
 | `Dockerfile`, `docker-compose.yml`, `Makefile` | The Linux test environment |
 

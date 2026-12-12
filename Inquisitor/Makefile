@@ -9,6 +9,9 @@ up:          ## build the images and start server, victim and attacker
 	@echo "Ready. 'make test' runs the suite, 'make attack' starts the attack."
 
 attack:      ## run inquisitor on the attacker against victim <-> server
+	@# Linux only updates ARP entries that already exist (arp_accept=0): one
+	@# ping creates them on both sides, so the poison has something to overwrite
+	@docker exec inquisitor_victim ping -c1 -W2 10.42.0.10 >/dev/null
 	@SMAC=$$(docker exec inquisitor_server cat /sys/class/net/eth0/address); \
 	 VMAC=$$(docker exec inquisitor_victim cat /sys/class/net/eth0/address); \
 	 echo "inquisitor 10.42.0.10 $$SMAC 10.42.0.20 $$VMAC"; \

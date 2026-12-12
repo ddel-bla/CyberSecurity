@@ -101,14 +101,11 @@ def encrypt(data, password):
 
 
 def decrypt(blob, password):
-    # Validate MAGIC first, then check the full header size
-    if len(blob) < len(MAGIC):
-        raise StockholmError("not a file encrypted by stockholm")
     if not blob.startswith(MAGIC):
         raise StockholmError("not a file encrypted by stockholm")
     header = len(MAGIC) + SALT_SIZE + NONCE_SIZE
-    if len(blob) < header + 16:
-        raise StockholmError("not a file encrypted by stockholm")
+    if len(blob) < header + 16:   # has the header, but cut short
+        raise StockholmError("truncated file (shorter than the stockholm header)")
     salt = blob[len(MAGIC):len(MAGIC) + SALT_SIZE]
     nonce = blob[len(MAGIC) + SALT_SIZE:header]
     try:
@@ -142,6 +139,13 @@ def walk(root, out):
             if name.startswith(TMP_PREFIX) or os.path.islink(path) or not os.path.isfile(path):
                 continue
             yield path
+
+
+def is_stockholm_file(path):
+    """True if the file starts with MAGIC. A ".ft" without it was not created
+    by stockholm (e.g. a user's own "already.ft"): -r leaves it alone."""
+    with open(path, "rb") as f:
+        return f.read(len(MAGIC)) == MAGIC
 
 
 def is_target(path):
@@ -233,11 +237,16 @@ def infect(key, out):
 
 def reverse(key, out):
     root = TARGET
-    done = errors = 0
+    done = skipped = errors = 0
     for path in walk(root, out):
         if not path.endswith(SUFFIX):
             continue
         try:
+            if not is_stockholm_file(path):
+                # Not ours: nothing to restore, so it is not an error
+                skipped += 1
+                out.info(f"skipped    {short(path)}: not a file encrypted by stockholm")
+                continue
             original = path[:-len(SUFFIX)]
             replace_file(path, original, decrypt(read_file(path), key))
             done += 1
@@ -245,7 +254,7 @@ def reverse(key, out):
         except Exception as e:  # report it and go on with the next file
             errors += 1
             out.error(f"{short(path)}: {getattr(e, 'strerror', None) or e}")
-    out.info(f"{done} file(s) restored, {errors} error(s).")
+    out.info(f"{done} file(s) restored, {skipped} skipped, {errors} error(s).")
     return errors == 0
 
 

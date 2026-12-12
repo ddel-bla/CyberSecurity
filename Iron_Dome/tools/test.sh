@@ -14,6 +14,8 @@ ko()   { echo "  FAIL  $1"; fail=$((fail + 1)); }
 check() { if "${@:2}" >/dev/null 2>&1; then ok "$1"; else ko "$1"; fi; }
 mark() { MARK=$( { wc -l < "$LOG"; } 2>/dev/null || echo 0); }
 since() { tail -n +$((MARK + 1)) "$LOG" 2>/dev/null; }
+logged() { since | grep -qE "$1"; }     # a function: usable with check, not in sh -c
+not()    { ! "$@"; }
 wait_for() {   # wait_for SECONDS PATTERN: true when a new log line matches
     local i=0
     while [ "$i" -lt "$(( $1 * 2 ))" ]; do
@@ -21,6 +23,17 @@ wait_for() {   # wait_for SECONDS PATTERN: true when a new log line matches
         sleep 0.5; i=$((i + 1))
     done
     return 1
+}
+wait_fast() {  # like wait_for, but looks every 0.1 s
+    local i=0
+    while [ "$i" -lt "$(( $1 * 10 ))" ]; do
+        since | grep -qE "$2" && return 0
+        sleep 0.1; i=$((i + 1))
+    done
+    return 1
+}
+cpu_max() {   # highest "NN% CPU" in the new [crypto] lines
+    since | grep '\[crypto\]' | grep -oE 'at [0-9]+% CPU' | tr -dc '0-9\n' | sort -n | tail -1
 }
 expect()   { if wait_for "$2" "$3"; then ok "$1"; else ko "$1"; since | tail -3 | sed 's/^/        /'; fi; }
 expect_no() { sleep "$2"; if since | grep -qE "$3"; then ko "$1"; since | grep -E "$3" | head -2 | sed 's/^/        /'; else ok "$1"; fi; }
@@ -100,11 +113,13 @@ mark
 timeout 8 sh -c 'openssl enc -aes-256-ctr -pass pass:x -pbkdf2 -in /dev/zero > /dev/null' &
 expect "openssl encrypting at full speed"     8 "\[crypto\] pid [0-9]+ \(openssl\).*crypto tool"
 wait
+check "  ...one thread: at most 100% CPU"     test "$(cpu_max)" -le 100
 mark
 timeout 8 python3 -c 'import hashlib
 while True: hashlib.sha256(b"x" * 65536).digest()' &
 expect "a program hashing with libcrypto"     8 "\[crypto\] pid [0-9]+ \(python3\).*uses libcrypto"
 wait
+check "  ...one thread: at most 100% CPU"     test "$(cpu_max)" -le 100
 mark
 timeout 6 python3 -c 'while True: pass' &
 expect_no "CPU use without cryptography: no alert" 6 "\[crypto\]"
@@ -128,7 +143,7 @@ python3 -c 'import hashlib
 while True: hashlib.sha256(b"y" * 65536).digest()' "x
 2026-01-01 00:00:00 ALERT [crypto] injected" &
 H=$!; sleep 6; kill $H; wait 2>/dev/null
-check "a newline in a command line cannot fake a log line" sh -c "! since | grep -q '^2026-01-01'"
+check "a newline in a command line cannot fake a log line" not logged '^2026-01-01'
 
 echo "== robustness"
 mark
@@ -172,7 +187,26 @@ check "  ...with the new content"             grep -q changed "${snaps[1]}/$f"
 check "copies keep the owner of the original" test "$(stat -c %U "${snaps[1]}/$f")" = user
 check "an interrupted backup is cleaned up"   test ! -e /root/backup/20000101-000000.partial
 check "latest points to the newest backup"    test "$(readlink /root/backup/latest)" = "$(basename "${snaps[1]}")"
-check "the backups raised no disk-read alert" sh -c "! since | grep -q 'disk-read'"
+check "the backups raised no disk-read alert" not logged 'disk-read'
+mark
+wait_fast 8 "backup /root/backup/[0-9-]+: "                # one has just ended
+sleep 4.4      # the stop is applied at the next tick, when the next backup is due
+check "stopped when a backup is due"          irondome --stop
+check "  ...no backup reported as 'interrupted'" not logged interrupted
+head -c 1G /dev/zero > "$DOCS/disk.img"                    # a backup of ~0.5 s
+mark
+irondome --backup-interval 5 "$DOCS" >/dev/null 2>&1
+P=$(daemon_pid); B=
+for i in $(seq 500); do B=$(pgrep -P "$P") && break; sleep 0.01; done
+kill -STOP $B                       # paused: it is surely still in progress
+kill -TERM "$P"; sleep 1.5          # the daemon stops and sends it SIGTERM...
+kill -CONT $B                       # ...which ends it as soon as it resumes
+for i in $(seq 50); do [ -e "$PIDF" ] || break; sleep 0.1; done
+check "stopped during a backup"               test -n "$B" -a ! -e "$PIDF"
+check "  ...reported as 'interrupted'"       logged 'backup in progress interrupted'
+check "  ...not finished"                     not logged 'file\(s\) copied'
+check "  ...only a .partial folder left"     sh -c 'ls -d /root/backup/*.partial'
+rm -f "$DOCS/disk.img"
 stop_all
 
 $T/make_data.sh >/dev/null

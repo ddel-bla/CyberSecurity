@@ -122,6 +122,7 @@
 <span class="p">$ </span>./spider -r -l abc <span class="url">http://localhost:8000/</span>    <span class="c"># error: invalid int value</span>
 <span class="p">$ </span>./spider ftp://localhost/                  <span class="c"># error: invalid URL</span>
 <span class="p">$ </span>./spider http://localhost:9999/            <span class="c"># cannot fetch page (nothing listening)</span>
+<span class="p">$ </span>./spider -p /tmp/fake <span class="url">http://localhost:8000/samples/fake.jpg</span>   <span class="c"># text sent as image/jpeg: "not an image, skipped", 0 saved</span>
 <span class="p">$ </span>./spider                                   <span class="c"># usage + missing URL</span></pre></div>
   </section>
 
@@ -225,6 +226,7 @@
         <li><label><input type="checkbox"><span><code>-l</code> without <code>-r</code> is rejected.</span></label></li>
         <li><label><input type="checkbox"><span>Default folder is <code>./data/</code>; <code>-p PATH</code> saves elsewhere and creates the folder.</span></label></li>
         <li><label><input type="checkbox"><span>Only <code>.jpg .jpeg .png .gif .bmp</code> are downloaded (no .webp, no .svg).</span></label></li>
+        <li><label><input type="checkbox"><span>A file whose content is not really an image (<code>samples/fake.jpg</code>) is not saved.</span></label></li>
         <li><label><input type="checkbox"><span>No infinite loop, no duplicate downloads, no overwritten files.</span></label></li>
         <li><label><input type="checkbox"><span>Errors (404, invalid URL, unreachable host) are reported without crashing.</span></label></li>
         <li><label><input type="checkbox"><span>scorpion accepts several files and handles all spider extensions.</span></label></li>

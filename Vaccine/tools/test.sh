@@ -41,6 +41,10 @@ scan err_noparams "$WEB/"
 check "a URL without parameters is refused"  has err_noparams "no parameters"
 scan err_nodata -X POST "$WEB/sqlite/login"
 check "POST without --data is refused"       has err_nodata "needs --data"
+scan err_method -X PUT "$WEB/sqlite/product?id=1"; rc=$?
+check "-X PUT is refused with exit 1"        test "$rc" -eq 1
+scan err_opt --bogus "$WEB/sqlite/product?id=1"; rc=$?
+check "an unknown option exits 1, not 2"     test "$rc" -eq 1
 
 echo "== SQLite target (GET, numeric)"
 scan sqlite "$WEB/sqlite/product?id=1" -o /tmp/sqlite.json; rc=$?
@@ -55,6 +59,7 @@ check "admin password dumped"               has sqlite "S3cr3t_P4ss!"
 check "storage file created"                docker exec "$SC" test -f /tmp/sqlite.json
 check "storage file is valid JSON"          docker exec "$SC" python3 -c "import json;json.load(open('/tmp/sqlite.json'))"
 check "storage marks it vulnerable"         injson /tmp/sqlite.json '"vulnerable": true'
+check "storage keeps the real UNION payload" injson /tmp/sqlite.json '"payload": "id=-1 UNION SELECT .*qZx0qZx'
 
 echo "== MySQL target (GET, numeric, time-based)"
 scan mysql "$WEB/mysql/product?id=1" -o /tmp/mysql.json; rc=$?
@@ -69,6 +74,21 @@ scan post -X POST --data "username=admin&password=x" "$WEB/sqlite/login" -o /tmp
 sed 's/^/      /' "$OUT/post"
 check "POST injection reported (exit 0)"    test "$rc" -eq 0
 check "a POST parameter is flagged"         has post "error-based|boolean-based"
+check "boolean-based detects the login"     has post "boolean-based blind: password="
+scan post_none -X POST --data "remember=1" "$WEB/sqlite/login" -o /tmp/post_none.json; rc=$?
+check "an ignored POST field is not flagged (exit 2)" test "$rc" -eq 2
+
+echo "== MySQL login via username (no UNION: error-based extraction)"
+# Through username the real admin row is always the first one shown, so there
+# is no UNION: everything comes out through extractvalue() errors.
+scan mlogin -X POST --data "username=admin" "$WEB/mysql/login" -o /tmp/mlogin.json; rc=$?
+sed 's/^/      /' "$OUT/mlogin"
+check "injection reported (exit 0)"         test "$rc" -eq 0
+check "no UNION on username"                sh -c "! grep -q UNION-based '$OUT/mlogin'"
+check "tables split correctly"              has mlogin "tables: products, users$"
+check "users columns listed"                has mlogin "users \\(.*password.*\\): 3 row\\(s\\)"
+check "admin password dumped"               has mlogin "S3cr3t_P4ss!"
+check "last row read (dump past 32 chars)"   has mlogin "bob@shop.local"
 
 echo "== a non-injectable parameter"
 scan none "$WEB/sqlite/product?foo=1" -o /tmp/none.json; rc=$?

@@ -20,6 +20,14 @@ DEFAULT_PATH = "./data/"
 TIMEOUT = 10
 REQUEST_DELAY = 0.2  # seconds to wait between requests, to not hammer the server
 HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; arachnida-spider/1.0)"}
+# First bytes ("magic bytes") of each accepted format: the Content-Type comes
+# from the server and may be wrong, the content cannot lie about its format.
+MAGIC_BYTES = (
+    b"\xff\xd8\xff",          # JPEG (.jpg, .jpeg)
+    b"\x89PNG\r\n\x1a\n",     # PNG
+    b"GIF87a", b"GIF89a",      # GIF
+    b"BM",                     # BMP
+)
 
 
 class LinkParser(HTMLParser):
@@ -56,6 +64,10 @@ class LinkParser(HTMLParser):
 def has_image_ext(url):
     path = urlparse(url).path.lower()
     return path.endswith(EXTENSIONS)
+
+
+def is_image_content(data):
+    return data.startswith(MAGIC_BYTES)
 
 
 def normalize(url):
@@ -160,6 +172,10 @@ class Spider:
         ctype = resp.headers.get("Content-Type", "").lower()
         if ctype and not ctype.startswith("image/"):
             print(f"  ! not an image, skipped ({ctype}): {url}", file=sys.stderr)
+            return
+        if not is_image_content(resp.content):
+            print(f"  ! not an image, skipped (content is not jpg/png/gif/bmp): {url}",
+                  file=sys.stderr)
             return
         filepath = self.unique_path(url)
         with open(filepath, "wb") as f:

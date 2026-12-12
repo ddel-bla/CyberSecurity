@@ -219,6 +219,13 @@ def main():
             qr_command(args.q or None)
         else:
             print(totp(load_key(args.k)))
+        sys.stdout.flush()   # a closed pipe shows up here, not at exit
+    except BrokenPipeError:
+        # The reader went away (e.g. "./ft_otp -q | head -4"): stop quietly,
+        # like other command-line tools. stdout now points to /dev/null, so
+        # Python's final flush of the unwritten output cannot fail again.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        sys.exit(141)        # 128 + SIGPIPE, what the shell shows for `yes | head`
     except (OTPError, OSError) as e:
         print(f"{parser.prog}: error: {e}", file=sys.stderr)
         sys.exit(1)

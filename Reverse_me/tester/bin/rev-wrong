@@ -1,0 +1,41 @@
+#!/usr/bin/env python3
+"""Check that a crackme refuses the keys that must not work.
+
+    rev-wrong LEVEL [BINARY]          default BINARY: binary/LEVEL
+
+Feeds the wrong keys of LEVEL (near misses, wrong prefixes, garbage) and
+checks that each one prints "Nope." (never "Good job.") with the original's
+exit code for a refusal. Exit status 0 = every key refused.
+"""
+import os
+import sys
+
+from revkeys import REFUSED_EXIT, ROOT, WRONG, run, show
+
+
+def main():
+    if len(sys.argv) not in (2, 3) or sys.argv[1] not in WRONG:
+        sys.exit("usage: rev-wrong level1|level2|level3 [BINARY]")
+    level = sys.argv[1]
+    path = sys.argv[2] if len(sys.argv) == 3 else os.path.join("binary", level)
+    os.chdir(ROOT)
+    want = REFUSED_EXIT[level]
+
+    print("feeding %d wrong keys to %s (each must give Nope. and exit %d):\n"
+          % (len(WRONG[level]), path, want))
+    bad = 0
+    for key in WRONG[level]:
+        out, code = run(path, key)
+        refused = "Nope." in out and "Good job." not in out and code == want
+        bad += not refused
+        print("  %-4s %-28r %s" % ("ok" if refused else "NO", key, show(out, code)))
+
+    print()
+    if bad:
+        print("RESULT: %d of %d wrong keys not refused" % (bad, len(WRONG[level])))
+        sys.exit(1)
+    print("RESULT: all %d wrong keys refused" % len(WRONG[level]))
+
+
+if __name__ == "__main__":
+    main()

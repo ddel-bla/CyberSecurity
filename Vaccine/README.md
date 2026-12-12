@@ -67,7 +67,8 @@ vaccine -X POST --data "username=admin&password=x" "http://web:8000/sqlite/login
 vaccine --user-agent "Mozilla/5.0" -o scan.json "http://web:8000/mysql/product?id=1"
 ```
 
-Exit code: `0` if an injection was found, `2` if none, `1` on an input error.
+Exit code: `0` if an injection was found, `2` if none, `1` on an input error
+(bad URL, POST without `--data`, and also bad options such as `-X PUT`).
 
 ## 3. What it does
 
@@ -76,17 +77,26 @@ Exit code: `0` if an injection was found, `2` if none, `1` on an input error.
 - **Detection techniques (4, ≥2 required):**
   - **error-based** — breaks the query with `'`, `"`, `')`... and recognises the
     DB error message (which also fingerprints the engine);
-  - **boolean-based blind** — compares a true and a false condition against the
-    original page (works for a content page *and* for a login);
+  - **boolean-based blind** — a true and a false condition must give two
+    different pages (after masking digits and whitespace), one of them close to
+    the original, and the same two pages again when the pair is re-sent. Exact
+    comparison plus the repeat, not a similarity threshold, so it catches a
+    small change in a big page (a login's "Logged in" vs "Invalid credentials")
+    without flagging pages that change on their own;
   - **UNION-based** — finds the column count (`ORDER BY`) and a reflected column;
   - **time-based blind** — a `SLEEP(5)` payload that makes the server hang.
 - **Engines (5 fingerprinted, ≥2 required):** MySQL/MariaDB, SQLite, PostgreSQL,
   MS SQL Server, Oracle.
 - **Extraction** (when vulnerable): version, current database, tables, columns
   and a full dump — via UNION (all engines) or error-based `extractvalue`
-  (MySQL).
+  (MySQL). The XPATH error only shows 32 characters and the page may escape
+  what it shows, so `extractvalue` reads the value as `HEX()` in 24-digit
+  `MID()` chunks and decodes it: long values and multi-row dumps come out
+  whole.
 - **Storage.** Every run is appended to the JSON file (`-o`, or the default),
-  with the URL, method, techniques, payloads and extracted data.
+  with the URL, method, techniques, the exact payload each one sent (for UNION
+  the `UNION SELECT` that proved the reflection, with the column count in
+  `detail`) and the extracted data.
 
 Example:
 
@@ -94,7 +104,7 @@ Example:
 [*] testing parameter: 'id'
     [+] error-based: id=1'
     [+] boolean-based blind: id=1 AND 1=1-- -
-    [+] UNION-based: 4 columns, reflected at position 1
+    [+] UNION-based: id=-1 UNION SELECT 'qZx0qZx','qZx1qZx','qZx2qZx','qZx3qZx'-- -  (4 columns, reflected at position 1)
     [+] engine: SQLite
     [+] tables: products, users
     [+] users (id, username, password, email): 3 row(s)

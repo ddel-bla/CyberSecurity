@@ -31,41 +31,39 @@ LEVELS = ("level1", "level2", "level3")
 
 # Each check:
 #   cmd     exactly what the manual shows after "docker exec reverse_me"
-#   ok      (exit code, output) -> True if the command's own answer is OK
-#   expect  "OK" for a normal test; "KO" for a Break step, where the point is
-#           that the check notices a wrong submission
+#   ok      (exit code, output) -> True if the submission behaves as it must
+# Every test comes with a counter-check (id ending in _wrong or _modified):
+# the keys, or the input, that must NOT work. A crackme solution is only
+# shown right if the right key opens it AND the wrong ones do not.
 CHECKS = {}
 for lv in LEVELS:
     CHECKS[lv + "_password"] = dict(
         cmd=["sh", "-c", 'cat %s/password | ./binary/%s; echo "exit $?"' % (lv, lv)],
-        ok=lambda rc, out: "Good job." in out and re.search(r"(?m)^exit 0$", out) is not None,
-        expect="OK")
-    CHECKS[lv + "_wrong"] = dict(
-        cmd=["sh", "-c", 'echo wrong_123 | ./binary/%s; echo "exit $?"' % lv],
-        ok=lambda rc, out: "Nope." in out and "Good job." not in out,
-        expect="OK")
+        ok=lambda rc, out: "Good job." in out and re.search(r"(?m)^exit 0$", out) is not None)
+    CHECKS[lv + "_password_wrong"] = dict(
+        cmd=["rev-wrong", lv],
+        ok=lambda rc, out: rc == 0)
     CHECKS[lv + "_source"] = dict(
         cmd=["rev-compare", lv],
-        ok=lambda rc, out: rc == 0, expect="OK")
-    CHECKS[lv + "_source_fake"] = dict(
-        cmd=["rev-compare", lv, "tester/fake/%s.c" % lv],
-        ok=lambda rc, out: rc == 0, expect="KO")
+        ok=lambda rc, out: rc == 0)
+    CHECKS[lv + "_source_wrong"] = dict(
+        cmd=["rev-compare", lv, "--wrong"],
+        ok=lambda rc, out: rc == 0)
     CHECKS[lv + "_patch"] = dict(
         cmd=["rev-anykey", "bonus/patched/" + lv],
-        ok=lambda rc, out: rc == 0, expect="OK")
-    CHECKS[lv + "_patch_orig"] = dict(
-        cmd=["rev-anykey", "binary/" + lv],
-        ok=lambda rc, out: rc == 0, expect="KO")
+        ok=lambda rc, out: rc == 0)
+    CHECKS[lv + "_patch_wrong"] = dict(
+        cmd=["rev-wrong", lv],
+        ok=lambda rc, out: rc == 0)
+CHECKS["patch_run"] = dict(
+    cmd=["sh", "bonus/patch.sh"],
+    ok=lambda rc, out: rc == 0 and len(re.findall(r"level\d: \d+ bytes changed", out)) == 3)
 # patch.sh must refuse anything but the binaries from the intra: here level1
-# gets one extra byte, so its sha256 no longer matches.
+# gets one extra byte, so its sha256 no longer matches. Refusing is the OK.
 CHECKS["patch_run_modified"] = dict(
     cmd=["sh", "-c", "rm -rf /tmp/notorig && mkdir /tmp/notorig && cp binary/* /tmp/notorig/"
          " && printf x >> /tmp/notorig/level1 && sh bonus/patch.sh /tmp/notorig /tmp/notorig/out"],
-    ok=lambda rc, out: rc == 0, expect="KO")
-CHECKS["patch_run"] = dict(
-    cmd=["sh", "bonus/patch.sh"],
-    ok=lambda rc, out: rc == 0 and len(re.findall(r"level\d: \d+ bytes changed", out)) == 3,
-    expect="OK")
+    ok=lambda rc, out: rc != 0 and "sha256 mismatch" in out)
 
 
 def display(check_id):
@@ -80,13 +78,12 @@ def run_check(check_id):
         out, rc = p.stdout.decode(errors="replace"), p.returncode
     except subprocess.TimeoutExpired:
         out, rc = "[no answer after %d s: stopped]" % TIMEOUT, -1
-    result = "OK" if check["ok"](rc, out) else "KO"
+    passed = bool(check["ok"](rc, out))
     return {
         "id": check_id,
         "command": display(check_id),
-        "result": result,                       # what the command itself says
-        "expect": check["expect"],
-        "passed": result == check["expect"],    # what the manual shows as ✓ / ✗
+        "result": "OK" if passed else "KO",
+        "passed": passed,                       # what the manual shows as ✓ / ✗
         "exit_code": rc,
         "output": out.strip()[-8000:],
     }

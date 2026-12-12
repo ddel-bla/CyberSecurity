@@ -1,78 +1,35 @@
 #!/usr/bin/env python3
 """Compare a C re-implementation with the original crackme.
 
-    rev-compare LEVEL [SOURCE.c]        default SOURCE.c: LEVEL/source.c
+    rev-compare LEVEL [SOURCE.c]          the keys the original ACCEPTS
+    rev-compare LEVEL --wrong [SOURCE.c]  the keys the original REFUSES
 
-Compiles SOURCE.c (32-bit for level1 and level2, like the originals), feeds the
-same inputs to both programs and compares everything they print and their exit
-code. Exit status: 0 = identical on every input, 1 = at least one difference,
-2 = it does not compile.
+Default SOURCE.c: LEVEL/source.c. Compiles it (32-bit for level1 and level2,
+like the originals), feeds the same keys to both programs and compares
+everything they print and their exit code. Exit status: 0 = identical on
+every key, 1 = at least one difference, 2 = it does not compile.
 
-The inputs exercise the algorithm, not only "right password / garbage": a
-program that just compares the input with the known password gets those two
-right too. Alternative passwords that only the real algorithm accepts, near
-misses and wrong prefixes are what tell a faithful re-implementation apart.
+The keys exercise the algorithm, not only "right password / garbage": the
+valid ones include alternative passwords that only the real algorithm
+accepts, and the wrong ones include near misses and wrong prefixes.
 """
 import os
 import subprocess
 import sys
 import tempfile
 
-ROOT = "/rev"
-TIMEOUT = 10
-
-# Inputs that only a faithful re-implementation answers like the original.
-# The password from LEVEL/password is always tried first.
-INPUTS = {
-    "level1": [
-        "__stack_check_",              # strcmp, not a prefix match
-        "__stack_chec",                # one character short
-        "__STACK_CHECK",               # case matters
-    ],
-    "level2": [
-        "00357108097098101114101",     # (char)357 = 357 - 256 = 101 = 'e'
-        "00101108+97098101114101",     # atoi() accepts a sign: "+97" = 97
-        "00101108097098101114101999",  # %23s: what follows is never read
-        "00101108097098101114100",     # last group wrong: "delaberd"
-        "01101108097098101114101",     # input[1] must be '0'
-        "10101108097098101114101",     # input[0] must be '0'
-        "00",                          # prefix only: key stays "d"
-    ],
-    "level3": [
-        "42298298298298298298298",     # 298 - 256 = 42 = '*'
-        "42+42+42+42+42+42+42+42",     # atoi("+42") = 42
-        "42042042042042042042042999",  # %23s: what follows is never read
-        "42042042042042042042043",     # last group wrong: strcmp returns 1
-        "24042042042042042042042",     # wrong prefix
-    ],
-}
-COMMON = ["wrong_123", "", "0", "42", "A" * 40]   # "42": level3 prefix only, key stays "*"
-
-
-def run(path, text):
-    """Feed one line, return (everything printed, exit code)."""
-    try:
-        p = subprocess.run([path], input=(text + "\n").encode(),
-                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                           timeout=TIMEOUT)
-        return p.stdout.decode(errors="replace"), p.returncode
-    except subprocess.TimeoutExpired:
-        return "(timeout)", -1
-
-
-def show(out, code):
-    shown = out.replace("Please enter key: ", "").strip().replace("\n", " | ")
-    return "%s (exit %d)" % (shown or "-", code)
+from revkeys import ROOT, VALID, WRONG, password, run, show
 
 
 def main():
-    if len(sys.argv) not in (2, 3) or sys.argv[1] not in INPUTS:
-        sys.exit("usage: rev-compare level1|level2|level3 [SOURCE.c]")
-    level = sys.argv[1]
-    src = sys.argv[2] if len(sys.argv) == 3 else os.path.join(level, "source.c")
+    args = sys.argv[1:]
+    wrong = "--wrong" in args
+    args = [a for a in args if a != "--wrong"]
+    if len(args) not in (1, 2) or args[0] not in VALID:
+        sys.exit("usage: rev-compare level1|level2|level3 [--wrong] [SOURCE.c]")
+    level = args[0]
+    src = args[1] if len(args) == 2 else os.path.join(level, "source.c")
     os.chdir(ROOT)
-    with open(os.path.join(level, "password")) as f:
-        password = f.read().rstrip("\n")
 
     with tempfile.TemporaryDirectory() as tmp:
         exe = os.path.join(tmp, level)
@@ -86,10 +43,14 @@ def main():
             print("RESULT: %s does not compile" % src)
             sys.exit(2)
 
-        print("comparing binary/%s with %s (output and exit code):\n" % (level, src))
-        inputs = [password] + INPUTS[level] + COMMON
+        if wrong:
+            keys, kind = WRONG[level], "wrong keys (the original refuses them)"
+        else:
+            keys, kind = [password(level)] + VALID[level], \
+                "valid keys (the original accepts them)"
+        print("comparing binary/%s with %s on %s:\n" % (level, src, kind))
         diffs = 0
-        for text in inputs:
+        for text in keys:
             o1, c1 = run(os.path.join("binary", level), text)
             o2, c2 = run(exe, text)
             same = (o1, c1) == (o2, c2)
@@ -100,9 +61,10 @@ def main():
 
     print()
     if diffs:
-        print("RESULT: %d of %d inputs differ" % (diffs, len(inputs)))
+        print("RESULT: %d of %d keys differ" % (diffs, len(keys)))
         sys.exit(1)
-    print("RESULT: identical on all %d inputs" % len(inputs))
+    print("RESULT: identical on %s" % ("the only key" if len(keys) == 1
+                                       else "all %d keys" % len(keys)))
 
 
 if __name__ == "__main__":

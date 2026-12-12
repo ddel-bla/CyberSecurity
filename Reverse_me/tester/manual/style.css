@@ -88,7 +88,7 @@ ul.files code { color: var(--accent-2); }
 
 footer { margin-top: 64px; padding-top: 20px; border-top: 1px solid var(--border); color: var(--muted); font-size: 14px; }
 
-/* ---------- tests with Run / Expected / Answer / Break ---------- */
+/* ---------- tests with Run / Expected / Answer / Wrong keys ---------- */
 h3 { font-size: 17px; margin: 30px 0 6px; }
 .note { border: 1px solid var(--border); border-left: 3px solid var(--accent-2); background: var(--surface);
         border-radius: 10px; padding: 12px 14px; margin: 14px 0; font-size: 14.5px; color: var(--muted); }
@@ -107,7 +107,7 @@ h3 { font-size: 17px; margin: 30px 0 6px; }
 .test-head p { margin: 2px 0 0; color: var(--muted); font-size: 14px; }
 .tstep { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 10px; margin-top: 10px; align-items: start; }
 .tstep .lbl { font: 700 11.5px ui-monospace, monospace; text-transform: uppercase; letter-spacing: .05em; color: var(--accent); padding-top: 6px; }
-.tstep.break .lbl { color: var(--bad); }
+.tstep.counter .lbl { color: var(--accent); }
 .tstep p { margin: 0; font-size: 14px; }
 .tstep p.look { color: var(--muted); margin-top: 4px; }
 .tstep pre { margin: 6px 0 0; white-space: pre-wrap; word-break: break-all; }

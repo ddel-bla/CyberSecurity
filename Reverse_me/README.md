@@ -10,7 +10,7 @@ re-implement them in C, and (bonus) patch them to accept any password.
 | Bonus | `bonus/patch.sh` | patches copies of the binaries so they accept any key |
 | Bonus | `bonus/PATCHES.md` | every patched byte explained |
 | Environment | `Dockerfile`, `docker-compose.yml`, `Makefile` | the evaluation environment |
-| Tester | `tester/` | the web manual and its server; `tester/bin/` the check tools (`rev-compare`, `rev-anykey`); `tester/fake/` wrong re-implementations used to prove the checks can fail |
+| Tester | `tester/` | the web manual and its server; `tester/bin/` the check tools (`rev-compare`, `rev-wrong`, `rev-anykey`) and the key lists they share; `tester/fake/` fake re-implementations the notes use to show `rev-compare` catches them |
 
 ## Why Docker
 
@@ -20,8 +20,9 @@ re-implement them in C, and (bonus) patch them to accept any password.
 - **One click to check everything.** The manual runs the real binaries, builds
   each `source.c` and compares it against the original (output and exit code,
   on inputs that only the real algorithm handles right), and applies the bonus
-  patches. Every button shows the exact command it runs, and each check has a
-  *Break* step that feeds it a wrong submission to show it can fail.
+  patches. Every button shows the exact command it runs, and each test is paired
+  with its counter-check: the keys that must *not* work are really refused
+  (by the binary, by `source.c`, and by the original before patching).
 - **Reproducible and isolated.** `make clean && make up` rebuilds from scratch;
   the only host port used is `127.0.0.1:8000`.
 

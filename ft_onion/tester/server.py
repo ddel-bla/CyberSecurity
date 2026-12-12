@@ -104,7 +104,9 @@ CHECKS = {
         keys=r"forwarding failed|Permission denied",
     ),
     "ssh_cipher": dict(
-        cmd=["onion-ssh", *SSH_BATCH, "-c", "aes128-cbc", "--", "true"],
+        # aes128-ctr, not a CBC cipher: OpenSSH 9.2 already refuses CBC by
+        # default, so only a cipher that a default sshd accepts proves Ciphers
+        cmd=["onion-ssh", *SSH_BATCH, "-c", "aes128-ctr", "--", "true"],
         ok=lambda rc, out: rc != 0 and "no matching cipher" in out,
         keys=r"no matching cipher|Permission denied",
     ),

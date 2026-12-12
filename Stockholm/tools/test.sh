@@ -56,11 +56,24 @@ check "a wrong key fails"                   test "$rc" -ne 0
 check "  ...says why"                       grep -q 'wrong key' /tmp/out3.txt
 check "  ...and keeps the files encrypted"  test "$(count_ft)" -eq "$expected"
 check "a short key is refused with -r"      sh -c '! stockholm -r short'
-stockholm -r "$KEY" > /tmp/out4.txt 2>&1
+stockholm -r "$KEY" > /tmp/out4.txt 2>&1; rc=$?
+check "a correct restore exits with 0"      test "$rc" -eq 0
+check "  ...and reports no error"           grep -q "^$expected file(s) restored, 1 skipped, 0 error(s)" /tmp/out4.txt
 check "every restored file is shown"        test "$(grep -c '^restored' /tmp/out4.txt)" -eq "$expected"
 check "no .ft file left (except already.ft)" test "$(count_ft)" -eq 0
-check "already.ft is reported, not touched" sh -c "grep -q 'already.ft: not a file encrypted by stockholm' /tmp/out4.txt && test -f $INF/already.ft"
+check "already.ft is skipped, not touched"  sh -c "grep -q '^skipped .*already.ft: not a file encrypted by stockholm' /tmp/out4.txt && test -f $INF/already.ft"
 check "every file is identical to the original" test "$(sums)" = "$before"
+
+echo "== damaged files (they have the header: still errors)"
+reset
+stockholm -s -k "$KEY"
+printf 'STKHLM1' > "$INF/notes.txt.ft"                     # header only: cut short
+python3 -c 'import sys; f = open(sys.argv[1], "r+b"); f.seek(100); b = f.read(1); f.seek(100); f.write(bytes([b[0] ^ 1]))' "$INF/work/disk.iso.ft"   # one bit flipped
+stockholm -r "$KEY" > /tmp/out10.txt 2>&1; rc=$?
+check "a damaged file makes the exit code 1" test "$rc" -eq 1
+check "  ...truncated file: reported"       grep -q 'notes.txt.ft: truncated file' /tmp/out10.txt
+check "  ...modified file: reported"        grep -q 'disk.iso.ft: wrong key, or the file was modified' /tmp/out10.txt
+check "  ...both kept, the rest restored"   sh -c "test -f $INF/notes.txt.ft -a -f $INF/work/disk.iso.ft && grep -q '^$((expected - 2)) file(s) restored, 1 skipped, 2 error(s)' /tmp/out10.txt"
 
 echo "== silent mode"
 reset

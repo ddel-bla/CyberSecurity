@@ -41,10 +41,19 @@ services:
     depends_on: [server, victim]
     cap_add:
       - NET_RAW        # raw AF_PACKET sockets
-      - NET_ADMIN      # toggle ip_forward / send_redirects
+      - NET_ADMIN      # toggle ip_forward / send_redirects (outside Docker)
+    # /proc/sys is read-only inside a container, so inquisitor cannot change
+    # these itself: relay the victims' traffic, and never send ICMP redirects
+    # (they would tell the victims to bypass the attacker). send_redirects is
+    # on if "all" OR the interface says so: both must be 0.
+    sysctls:
+      net.ipv4.ip_forward: 1
+      net.ipv4.conf.all.send_redirects: 0
     networks:
       lan:
         ipv4_address: 10.42.0.30
+        driver_opts:
+          com.docker.network.endpoint.sysctls: "net.ipv4.conf.IFNAME.send_redirects=0"
     command: ["sleep", "infinity"]
 
 networks:

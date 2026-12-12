@@ -60,15 +60,22 @@ sockets), and never stops on a bad packet. Ctrl+C restores the tables.
   attacker's MAC, and tells the source that `IP-target` is at the attacker's
   MAC. Both caches now point at the attacker, so it sees both directions. The
   poisoned replies are resent every 2 s.
-- **Transparent MITM.** It turns on `ip_forward` (and turns off ICMP
-  redirects) while it runs, so the victims keep their connectivity; otherwise
-  the attack is just a denial of service. Both are restored on exit.
+- **Transparent MITM.** It needs `ip_forward` on and ICMP redirects off, so
+  the victims keep their connectivity (otherwise the attack is just a denial
+  of service) and are not told to bypass the attacker. It sets them when it
+  can and restores them on exit; inside a container `/proc/sys` is read-only,
+  so `docker-compose.yml` sets them for the attacker, and inquisitor warns if
+  a value in effect is still wrong.
 - **FTP sniffing.** It reassembles the FTP control channel (TCP port 21,
   plaintext) and prints the file names: `RETR` (download), `STOR` (upload),
   `DELE`, `RNFR`/`RNTO`, `MKD`, `CWD`... With `-v`, every line is printed,
   requests and replies, including `USER`/`PASS`.
 - **Restore.** On Ctrl+C it sends the true mappings back to both hosts so they
-  talk directly again.
+  talk directly again. The real MACs go inside the ARP message only: as the
+  Ethernet source they would make the switch send the victims' traffic to the
+  attacker's port.
+- **Prior traffic.** Linux only updates ARP entries that already exist, so
+  `make attack` first pings victim -> server; the test suite does the same.
 
 Example output:
 

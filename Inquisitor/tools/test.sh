@@ -46,7 +46,6 @@ inlog() { at "cat $LOG"; }
 
 echo "== setup"
 SMAC=$(mac_of "$S"); VMAC=$(mac_of "$V"); AMAC=$(mac_of "$A")
-BASE_FWD=$(docker exec "$A" cat /proc/sys/net/ipv4/ip_forward)
 echo "  server $SERVER_IP $SMAC / victim $VICTIM_IP $VMAC / attacker $AMAC"
 # both victims learn each other's real MAC first (the entry the poison overwrites)
 dex "$V" ping -c1 -W2 "$SERVER_IP" >/dev/null 2>&1
@@ -74,7 +73,12 @@ else ko "victim's cache: server IP now at the attacker MAC"; neigh "$V" "$SERVER
 if neigh "$S" "$VICTIM_IP" | grep -qi "$AMAC"; then
     ok "server's cache: victim IP now at the attacker MAC (duplex)"
 else ko "server's cache: victim IP now at the attacker MAC (duplex)"; neigh "$S" "$VICTIM_IP" | sed 's/^/        /'; fi
-check "ip_forward enabled while attacking" sh -c "[ \"\$(docker exec $A cat /proc/sys/net/ipv4/ip_forward)\" = 1 ]"
+check "no warning about forwarding or redirects" sh -c "! docker exec $A grep -q 'warning' $LOG"
+# a relaying host with ICMP redirects on tells the victim "go direct": ping shows it
+out=$(dex "$V" ping -c2 -W2 "$SERVER_IP" 2>&1)
+if echo "$out" | grep -q " 0% packet loss" && ! echo "$out" | grep -qi "redirect"; then
+    ok "victim reaches the server through us, with no ICMP redirect"
+else ko "victim reaches the server through us, with no ICMP redirect"; echo "$out" | sed 's/^/        /'; fi
 
 echo "== FTP file-name sniffing"
 dex "$V" python3 /opt/inquisitor/ftp_session.py "$SERVER_IP" >/dev/null 2>&1
@@ -94,13 +98,21 @@ check "verbose shows the PASS command"     sh -c "docker exec $A grep -q 'PASS '
 check "verbose shows a server reply"       sh -c "docker exec $A grep -qE '<-- 2[0-9][0-9]' $LOG"
 
 echo "== restore on stop"
+t0=$(date +%s.%N)
 stop_inq
+t1=$(date +%s.%N)
 check "it logged that it restored the tables" sh -c "docker exec $A grep -q 'restoring ARP' $LOG"
-# the victim talks to the server again so its cache refreshes with the truth
-dex "$V" ping -c1 -W2 "$SERVER_IP" >/dev/null 2>&1
+check "Ctrl+C stops it within 3 s (restore included)" sh -c "awk 'BEGIN{exit !($t1 - $t0 < 3)}'"
+# Read the caches BEFORE any new traffic: the restore itself must fix them,
+# on both sides (a ping would let the victims re-learn by themselves).
 if neigh "$V" "$SERVER_IP" | grep -qi "$SMAC"; then ok "victim's cache restored to the real server MAC"
 else ko "victim's cache restored to the real server MAC"; neigh "$V" "$SERVER_IP" | sed 's/^/        /'; fi
-check "ip_forward restored to its previous value" sh -c "[ \"\$(docker exec $A cat /proc/sys/net/ipv4/ip_forward)\" = $BASE_FWD ]"
+if neigh "$S" "$VICTIM_IP" | grep -qi "$VMAC"; then ok "server's cache restored to the real victim MAC"
+else ko "server's cache restored to the real victim MAC"; neigh "$S" "$VICTIM_IP" | sed 's/^/        /'; fi
+# and the two talk directly again, both ways (the switch must not keep sending
+# their frames to the attacker)
+check "victim -> server works after the stop" dex "$V" ping -c2 -W2 "$SERVER_IP"
+check "server -> victim works after the stop" dex "$S" ping -c2 -W2 "$VICTIM_IP"
 
 echo
 echo "$pass passed, $fail failed."

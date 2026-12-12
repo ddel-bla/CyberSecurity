@@ -3,16 +3,16 @@
 
     rev-anykey BINARY            e.g.  rev-anykey bonus/patched/level2
 
-Feeds several keys (empty, garbage, wrong prefixes, too long, and the real
-password) and reports what each one prints. Exit status 0 = "Good job." for
-every key. On an original binary it must fail: that is what shows the
-"accepts any key" result comes from the patch, not from the chosen inputs.
+Feeds the wrong keys of that level (the same ones rev-wrong uses: near
+misses, wrong prefixes, garbage) plus the real password, and reports what
+each one prints. Exit status 0 = "Good job." for every key. The counter-check
+is rev-wrong on the original: it refuses those same keys, so the "accepts any
+key" result comes from the patch, not from the chosen keys.
 """
 import os
-import subprocess
 import sys
 
-ROOT = "/rev"
+from revkeys import ROOT, WRONG, password, run, show
 
 
 def main():
@@ -21,26 +21,20 @@ def main():
     os.chdir(ROOT)
     path = sys.argv[1]
     level = os.path.basename(path)
-    keys = ["", "anything", "WRONG", "00", "42", "A" * 40]
-    try:
-        with open(os.path.join(level, "password")) as f:
-            keys.append(f.read().rstrip("\n"))
-    except OSError:
-        pass
+    if level not in WRONG:
+        sys.exit("rev-anykey: %s is not level1, level2 or level3" % path)
     if not os.path.isfile(path):
         print("RESULT: %s does not exist (run: sh bonus/patch.sh)" % path)
         sys.exit(1)
+    keys = WRONG[level] + [password(level)]
 
     print("feeding %d keys to %s:\n" % (len(keys), path))
     bad = 0
     for key in keys:
-        p = subprocess.run([os.path.abspath(path)], input=(key + "\n").encode(),
-                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=10)
-        out = p.stdout.decode(errors="replace").replace("Please enter key: ", "").strip()
+        out, code = run(path, key)
         good = "Good job." in out
         bad += not good
-        print("  %-4s %-44r -> %s (exit %d)" % ("ok" if good else "NO", key,
-                                               out.replace("\n", " | ") or "-", p.returncode))
+        print("  %-4s %-28r %s" % ("ok" if good else "NO", key, show(out, code)))
     print()
     if bad:
         print("RESULT: %d of %d keys refused" % (bad, len(keys)))

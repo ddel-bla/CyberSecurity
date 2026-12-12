@@ -1,5 +1,5 @@
 /*
- * FAKE level2 re-implementation, used by the manual's "Break" step.
+ * FAKE level2 re-implementation, used in notes/reverse_me.md to show that rev-compare catches it.
  *
  * Same prompt, messages and exit codes as the original, and right on the
  * submitted password and on garbage. The mistake: it does not implement the
