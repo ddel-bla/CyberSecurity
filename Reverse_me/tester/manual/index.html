@@ -15,6 +15,7 @@
      a patch that makes each one accept anything. This page runs the real binaries
      inside the container so you can check everything without installing a thing.</p>
 
+  <!-- ================================================================== -->
   <h2><span class="n">1</span>The three binaries</h2>
   <p class="sub">Each is a crackme: it asks for a key and prints <code>Good job.</code> or <code>Nope.</code></p>
   <div class="grid">
@@ -32,46 +33,123 @@
     </div>
   </div>
 
+  <!-- ================================================================== -->
   <h2><span class="n">2</span>Try a password</h2>
   <p class="sub">Type a key and run it against the untouched binary in <code>binary/</code>. The buttons under each box load the password from the submission.</p>
-
   <div class="card" id="runners"></div>
 
-  <h2><span class="n">3</span>Automatic checks</h2>
-  <p class="sub">Each button runs the real binaries and reports PASS/FAIL. “source.c” compiles the submitted C and compares its verdicts with the original on several inputs.</p>
-  <div id="checks"></div>
-
-  <h2><span class="n">4</span>See the code</h2>
-  <p class="sub">Disassembly of <code>main</code> straight from <code>objdump</code>, so you can follow the algorithm.</p>
-  <div class="row">
-    <button class="ghost" onclick="dis('level1')">level1 main</button>
-    <button class="ghost" onclick="dis('level2')">level2 main</button>
-    <button class="ghost" onclick="dis('level3')">level3 main</button>
+  <!-- ================================================================== -->
+  <h2><span class="n">3</span>How to test</h2>
+  <p class="sub">Every test below has the same steps.</p>
+  <div class="steps">
+    <div class="card"><b class="t">Run</b>Click <b>Run here</b>, or copy the command next to it into a
+      terminal: the button runs exactly that command inside the container.</div>
+    <div class="card"><b class="t">Expected</b>What an OK and a KO answer look like.</div>
+    <div class="card"><b class="t">Answer</b>Green <b>✓ OK</b> or red <b>✗ KO</b> with the line that decided
+      it; <b>Show full output</b> shows everything the command printed.</div>
+    <div class="card"><b class="t">Break</b>The same check against a <em>wrong</em> submission: it must
+      give KO. A check is only worth something if it can fail.</div>
   </div>
+  <div class="note"><strong>Why the Break steps matter.</strong> A test fed only with the right
+     password and some garbage cannot tell a real re-implementation from a program that just
+     compares the input with the known password: both answer those two correctly. The
+     <em>source.c</em> test therefore also uses alternative passwords that only the real algorithm
+     accepts, and its Break step proves it by catching such a fake.</div>
+  <p class="sub">The commands run as the unprivileged user <code>rev</code> (the binaries come from
+     outside, so never as root). For a shell in the container: <code>make shell</code>.</p>
+
+  <!-- ================================================================== -->
+  <h2><span class="n">4</span>Mandatory part: password and source.c</h2>
+  <p class="sub">For each level: the submitted <code>password</code> opens the original binary, a wrong
+     one does not, and <code>source.c</code> behaves exactly like the binary.</p>
+
+  <h3>What the source.c test feeds to both programs</h3>
+  <p class="sub"><code>rev-compare</code> compiles <code>source.c</code> (32-bit for level1 and level2, like
+     the originals), gives both programs the same inputs and compares <b>everything they print and
+     their exit code</b>:</p>
+  <table>
+    <tr><th>Input</th><th>Example</th><th>Why</th></tr>
+    <tr><td>The submitted password</td><td><code>00101108097098101114101</code></td><td>The obvious one: <code>Good job.</code></td></tr>
+    <tr><td>Other valid passwords</td><td><code>00357108097098101114101</code><br><code>00101108+97098101114101</code><br><code>42298298298298298298298</code></td><td>Only the real algorithm accepts them: <code>(char)357</code> = 357 − 256 = 101 = <code>e</code>, <code>atoi()</code> accepts a sign. A program that compares with the known password refuses them.</td></tr>
+    <tr><td>Too long</td><td><code>00101108097098101114101999</code></td><td><code>scanf("%23s")</code> never reads what follows: still <code>Good job.</code></td></tr>
+    <tr><td>Near misses</td><td><code>00101108097098101114100</code>, <code>__stack_check_</code></td><td>Last group wrong; a prefix match instead of <code>strcmp</code>.</td></tr>
+    <tr><td>Wrong prefix</td><td><code>01101108097098101114101</code>, <code>24042…</code></td><td>Each guard on <code>input[0]</code> and <code>input[1]</code>.</td></tr>
+    <tr><td>Garbage</td><td><code>wrong_123</code>, empty, <code>0</code>, <code>42</code>, 40 × <code>A</code></td><td><code>Nope.</code> with the right exit code: 0 in level1, 1 in level2 and level3 (<code>exit(1)</code> in the failure function).</td></tr>
+  </table>
+
+  <div class="row"><button type="button" data-runall="mandatory">Run all mandatory tests</button><span class="sum" id="sum-mandatory"></span></div>
+  <div id="g-mandatory"></div>
+
+  <!-- ================================================================== -->
+  <h2><span class="n">5</span>See the code</h2>
+  <p class="sub">Disassembly straight from <code>objdump</code>. Besides <code>main</code>, the functions with
+     misleading names and the decoys that nothing calls.</p>
+  <div class="row fn-row" id="fn-buttons"></div>
   <pre id="disout" class="out"></pre>
 
-  <h2><span class="n">5</span>By hand in the container</h2>
-  <p class="sub">A shell inside the container has gdb, objdump and gcc. From the host:</p>
-  <pre>docker compose exec rev bash        # or: docker exec -it reverse_me bash
+  <!-- ================================================================== -->
+  <h2><span class="n">6</span>Bonus: the patch</h2>
+  <p class="sub">Goal: each binary prints <code>Good job.</code> for <b>any</b> key. <code>bonus/patch.sh</code>
+     copies each original and rewrites a few bytes in the copy. Nothing is injected at run time and
+     no library is preloaded (the subject forbids <code>LD_PRELOAD</code>): the patched file is a plain
+     modified ELF. Every byte is explained in <code>bonus/PATCHES.md</code>.</p>
 
-cat level1/password | ./binary/level1       # try the submitted password
+  <h3>The idea: rewrite the jumps, keep the size</h3>
+  <p class="sub">Every check ends in a conditional jump. <code>je</code> (<code>0F 84 rel32</code>) and
+     <code>jne</code> (<code>0F 85 rel32</code>) take 6 bytes; they are rewritten in place with the same
+     length, so nothing else in the file moves:</p>
+  <ul class="sub">
+    <li><b>Never jump</b> (fall through to success): 6 × <code>nop</code> (<code>90</code>).</li>
+    <li><b>Always jump</b> (skip a <code>call</code> to the failure function): <code>90 E9 rel32</code>, a
+      <code>nop</code> plus an unconditional <code>jmp</code> with the same displacement, measured from the
+      same point (the end of the instruction).</li>
+  </ul>
+  <div class="diagram"><span class="m">level1, before                                   after (bonus/patched/level1)</span>
+123c  call  strcmp                               123c  call  strcmp
+1241  cmp   eax, 0                               1241  cmp   eax, 0
+1244  <span class="b">jne   1260 &lt;Nope.&gt;</span>   <span class="m">0f 85 16 00 00 00</span>   1244  <span class="a">nop × 6</span>            <span class="m">90 90 90 90 90 90</span>
+124a  printf("Good job.\n")                      124a  printf("Good job.\n")   <span class="m">&lt;- always reached</span>
+  …
+1260  printf("Nope.\n")                          1260  printf("Nope.\n")       <span class="m">&lt;- never reached</span></div>
+  <p class="sub">Why the address objdump shows is also the place in the file: these PIE binaries map
+     their code segment at the offset it has in the file (<code>LOAD off 0x1000 → vaddr 0x1000</code>),
+     so the instruction at <code>0x1244</code> is byte <code>0x1244</code> of the file.</p>
+
+  <table>
+    <tr><th>Level</th><th>Offsets</th><th>What each patch does</th><th>Bytes</th></tr>
+    <tr><td>level1</td><td><code>0x1244</code></td><td><code>jne Nope</code> → 6 × <code>nop</code>: always <code>Good job.</code></td><td>6</td></tr>
+    <tr><td>level2</td><td><code>0x131e</code> <code>0x1337</code> <code>0x1350</code><br><code>0x146d</code></td><td>The three guards (<code>scanf</code> result, <code>input[1]</code>, <code>input[0]</code>) are <code>je &lt;continue&gt;; call no</code>: <code>je</code> → <code>jmp</code>, the <code>call no</code> is skipped. The final <code>jne no</code> → 6 × <code>nop</code>.</td><td>12</td></tr>
+    <tr><td>level3</td><td><code>0x135a</code> <code>0x1370</code> <code>0x1386</code><br><code>0x1483</code></td><td>Same three guards. The <code>switch</code> on the <code>strcmp</code> result: its first 9 bytes become <code>jmp 0x155e</code> (<code>E9 D6 00 00 00</code> + 4 × <code>nop</code>), straight to <code>case 0</code>, the one that prints <code>Good job.</code> (<code>0x155e − 0x1488 = 0xD6</code>).</td><td>15</td></tr>
+  </table>
+  <div class="note"><strong>patch.sh only touches the originals.</strong> Before writing it checks the
+     sha256 of each binary and the original bytes at every offset; if anything differs it stops
+     without writing. The first test below shows its output; its Break feeds it a modified binary.</div>
+
+  <div class="row"><button type="button" data-runall="bonus">Run all bonus tests</button><span class="sum" id="sum-bonus"></span></div>
+  <div id="g-bonus"></div>
+
+  <!-- ================================================================== -->
+  <h2><span class="n">7</span>By hand in the container</h2>
+  <p class="sub">A shell inside the container has gdb, objdump and gcc, plus the two tools behind the tests.</p>
+  <pre>make shell                                   # or: docker exec -it reverse_me bash
+
+cat level1/password | ./binary/level1        # try the submitted password
+rev-compare level2                           # source.c vs the original, input by input
+rev-compare level2 tester/fake/level2.c      # the same against a fake: must report DIFF
+sh bonus/patch.sh                            # write bonus/patched/*
+rev-anykey bonus/patched/level3              # any key accepted?
 objdump -d -M intel binary/level2 | less     # read the disassembly
-gdb ./binary/level3                          # break on strcmp, inspect the key
-gcc -m32 -o /tmp/s1 level1/source.c          # build a source.c (level3: no -m32)
-sh bonus/patch.sh                            # write bonus/patched/*</pre>
+gdb ./binary/level3                          # break on strcmp, inspect the key</pre>
 
-  <h2><span class="n">6</span>Bonus — the patch</h2>
-  <p class="sub">Each patched binary accepts any password. A few jump bytes are rewritten in a copy of the original; nothing is injected at run time and no library is preloaded (the subject forbids <code>LD_PRELOAD</code>). Full byte-by-byte explanation in <code>bonus/PATCHES.md</code>.</p>
-  <div id="patchchecks"></div>
-
-  <h2><span class="n">7</span>Files in the submission</h2>
+  <!-- ================================================================== -->
+  <h2><span class="n">8</span>Files in the submission</h2>
   <ul class="files">
     <li><code>level1/ level2/ level3/</code> — each with <code>password</code> and <code>source.c</code> (the mandatory part)</li>
     <li><code>bonus/patch.sh</code> — applies the patches to copies of the binaries</li>
     <li><code>bonus/PATCHES.md</code> — every patched byte explained</li>
     <li><code>binary/</code> — the three original binaries (as given on the intra)</li>
     <li><code>Dockerfile · docker-compose.yml · Makefile</code> — the evaluation environment</li>
-    <li><code>tester/</code> — this manual and its server</li>
+    <li><code>tester/</code> — this manual and its server; <code>tester/bin/</code> the tools <code>rev-compare</code> and <code>rev-anykey</code>; <code>tester/fake/</code> the wrong re-implementations used by the Break steps</li>
     <li><code>README.md</code> — how to start</li>
   </ul>
 
@@ -80,24 +158,15 @@ sh bonus/patch.sh                            # write bonus/patched/*</pre>
 </main>
 
 <script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
 const LEVELS = [
-  {id: "level1", name: "level1 · easy"},
-  {id: "level2", name: "level2 · medium"},
-  {id: "level3", name: "level3 · hard"},
-];
-const CHECKS = [
-  {id: "password", label: "Submitted password works", desc: "binary/<level> + level/password prints Good job."},
-  {id: "wrong", label: "Wrong password rejected", desc: "a bad key prints Nope. and does not pass"},
-  {id: "source", label: "source.c matches the binary", desc: "compiles level/source.c and compares verdicts on several inputs"},
+  {id: "level1", name: "level1 · easy",   exit: 0},
+  {id: "level2", name: "level2 · medium", exit: 1},
+  {id: "level3", name: "level3 · hard",   exit: 1},
 ];
 
-function badge(state, text) {
-  const cls = state === true ? "ok" : state === false ? "bad" : "wait";
-  return `<span class="badge ${cls}">${text}</span>`;
-}
-
-// --- section 2: interactive runners ---
-const runners = document.getElementById("runners");
+// ---------- section 2: try a password ----------
 LEVELS.forEach(l => {
   const box = document.createElement("div");
   box.style.margin = "14px 0";
@@ -109,86 +178,170 @@ LEVELS.forEach(l => {
       <button class="ghost" onclick="fillPw('${l.id}')">Use submitted password</button>
     </div>
     <pre class="out" id="runout_${l.id}"></pre>`;
-  runners.appendChild(box);
+  $("runners").appendChild(box);
 });
-
 let INFO = {};
 fetch("/api/info").then(r => r.json()).then(d => { INFO = d; });
-
-function fillPw(id) {
-  if (INFO[id]) document.getElementById("in_" + id).value = INFO[id].password;
-}
+function fillPw(id) { if (INFO[id]) $("in_" + id).value = INFO[id].password; }
 async function runLvl(id) {
-  const pw = document.getElementById("in_" + id).value;
-  const out = document.getElementById("runout_" + id);
+  const out = $("runout_" + id);
   out.className = "out show"; out.textContent = "running…";
-  const r = await fetch("/api/run", {
-    method: "POST", headers: {"Content-Type": "application/json"},
-    body: JSON.stringify({level: id, password: pw})
-  });
-  const d = await r.json();
-  out.textContent = (d.ok ? "✅ Good job." : "❌ " + d.output.trim()) +
+  const d = await (await fetch("/api/run", {method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({level: id, password: $("in_" + id).value})})).json();
+  out.textContent = (d.ok ? "✅ Good job." : "❌ " + d.output.replace("Please enter key: ", "").trim()) +
     "\n\n" + d.output + "(exit " + d.code + ")";
 }
 
-// --- section 3: checks ---
-const checksDiv = document.getElementById("checks");
-LEVELS.forEach(l => {
-  CHECKS.forEach(c => {
-    const el = document.createElement("div");
-    el.className = "check";
-    el.innerHTML = `
-      <div class="top">
-        <div>
-          <div class="label">${l.name} — ${c.label}</div>
-          <div class="desc">${c.desc}</div>
-        </div>
-        <div class="row" style="margin:0">
-          <span id="b_${l.id}_${c.id}">${badge(null, "not run")}</span>
-          <button onclick="runCheck('${l.id}','${c.id}')">Run</button>
-        </div>
-      </div>
-      <pre class="out" id="o_${l.id}_${c.id}"></pre>`;
-    checksDiv.appendChild(el);
+// ---------- tests ----------
+// Each test: id (the check in tester/server.py), title, description, what OK and
+// KO look like, and optionally a Break: another check that must give KO.
+const MANDATORY = LEVELS.map(l => ({group: l, tests: [
+  {id: `${l.id}_password`, title: "The submitted password works",
+   desc: `<code>${l.id}/password</code> is fed to the untouched binary.`,
+   ok: `<code>Good job.</code> and <code>exit 0</code>`, ko: "<code>Nope.</code>",
+   nobreak: "It runs the original binary with the submitted file; the next two tests cover the wrong cases."},
+  {id: `${l.id}_wrong`, title: "A wrong password is refused",
+   desc: "A key that cannot be right.",
+   ok: `<code>Nope.</code> and <code>exit ${l.exit}</code>${l.exit ? " (<code>exit(1)</code> in the failure function)" : ""}`,
+   ko: "<code>Good job.</code>",
+   nobreak: "It only checks the original binary, which is not part of the solution; nothing in the submission can make it fail."},
+  {id: `${l.id}_source`, title: "source.c behaves exactly like the binary",
+   desc: `Compiles <code>${l.id}/source.c</code> and compares output and exit code with the original on every input of the table above.`,
+   ok: "every line <code>ok</code>, then <code>RESULT: identical on all N inputs</code>",
+   ko: "a <code>DIFF</code> line, or <code>does not compile</code>",
+   brk: {id: `${l.id}_source_fake`,
+     text: `The same comparison with <code>tester/fake/${l.id}.c</code>, a convincing fake: same prompt, same
+            messages and exit codes, right on the password and on garbage, but ${l.id === "level1"
+            ? "it compares only the first 13 characters (<code>strncmp</code>), so <code>__stack_check_</code> is accepted"
+            : "it only compares the input with the known password, so the other valid passwords are refused"}.
+            It must give <b>KO</b>.`}},
+]}));
+const BONUS = [{group: null, tests: [
+  {id: "patch_run", title: "patch.sh runs cleanly",
+   desc: "Checks the sha256 of each original and the bytes at every offset, then writes <code>bonus/patched/*</code>.",
+   ok: "one line per patched offset and <code>level1: 6</code>, <code>level2: 12</code>, <code>level3: 15 bytes changed</code>",
+   ko: "<code>is not the original binary (sha256 mismatch)</code> or <code>ERROR at 0x…: expected […], found […]</code>",
+   brk: {id: "patch_run_modified",
+     text: "Copies the originals, appends one byte to <code>level1</code> and runs <code>patch.sh</code> on them: it must refuse (<b>KO</b>, <code>sha256 mismatch</code>) and write nothing."}},
+  ...LEVELS.map(l => ({id: `${l.id}_patch`, title: `${l.name}: the patched binary accepts any key`,
+   desc: `<code>bonus/patched/${l.id}</code> gets an empty key, garbage, wrong prefixes, a too long key and the real password.`,
+   ok: "every line <code>ok</code>, then <code>RESULT: all 7 keys accepted</code>",
+   ko: "a <code>NO</code> line: that key is still refused",
+   brk: {id: `${l.id}_patch_orig`,
+     text: `The same keys on the original <code>binary/${l.id}</code>: it must give <b>KO</b> (only the real password passes). This shows the OK above comes from the patch, not from the chosen keys.`}})),
+]}];
+
+let COMMANDS = {};
+function stepRun(id, label) {
+  return `<div class="row"><button class="small run" type="button" data-check="${id}">${label}</button></div>
+          <pre class="cmd" data-cmd="${id}">…</pre>`;
+}
+function stepAnswer(id) {
+  return `<div class="verdict" data-verdict="${id}"><span class="w"></span><span class="lines">not run yet</span></div>
+          <button class="linkbtn show" type="button" data-show="${id}" hidden>Show full output</button>
+          <pre class="out" data-out="${id}"></pre>`;
+}
+function renderTest(t) {
+  const brk = t.brk
+    ? `<p>${t.brk.text}</p>${stepRun(t.brk.id, "Run the break")}${stepAnswer(t.brk.id)}`
+    : `<p class="look"><b>No break for this test.</b> ${t.nobreak}</p>`;
+  return `<div class="test" data-test="${t.id}">
+    <div class="test-head"><div><h4>${t.title}</h4><p>${t.desc}</p></div>
+      <span class="badge wait" data-badge="${t.id}">not run</span></div>
+    <div class="tstep"><span class="lbl">Run</span><div>${stepRun(t.id, "Run here")}</div></div>
+    <div class="tstep"><span class="lbl">Expected</span><div>
+      <div class="outcome ok"><b>OK</b><span>${t.ok}</span></div>
+      <div class="outcome ko"><b>KO</b><span>${t.ko}</span></div></div></div>
+    <div class="tstep"><span class="lbl">Answer</span><div>${stepAnswer(t.id)}</div></div>
+    <div class="tstep break"><span class="lbl">Break</span><div>${brk}</div></div>
+  </div>`;
+}
+function renderGroups(target, groups) {
+  $(target).innerHTML = groups.map(g =>
+    (g.group ? `<div class="group-head"><span class="lvl">${g.group.name}</span></div>` : "") +
+    g.tests.map(renderTest).join("")).join("");
+}
+renderGroups("g-mandatory", MANDATORY);
+renderGroups("g-bonus", BONUS);
+
+// the commands come from the server: what is shown is what runs
+fetch("/api/checks").then(r => r.json()).then(c => {
+  COMMANDS = c;
+  document.querySelectorAll("[data-cmd]").forEach(el => {
+    el.textContent = "$ " + (c[el.dataset.cmd] || "(unknown check)");
   });
 });
 
-// --- section 6: patch checks ---
-const patchDiv = document.getElementById("patchchecks");
-LEVELS.forEach(l => {
-  const el = document.createElement("div");
-  el.className = "check";
-  el.innerHTML = `
-    <div class="top">
-      <div>
-        <div class="label">${l.name} — patched accepts any password</div>
-        <div class="desc">bonus/patched/${l.id} prints Good job. for empty, random and correct input</div>
-      </div>
-      <div class="row" style="margin:0">
-        <span id="b_${l.id}_patch">${badge(null, "not run")}</span>
-        <button onclick="runCheck('${l.id}','patch')">Run</button>
-      </div>
-    </div>
-    <pre class="out" id="o_${l.id}_patch"></pre>`;
-  patchDiv.appendChild(el);
-});
-
-async function runCheck(level, check) {
-  const b = document.getElementById("b_" + level + "_" + check);
-  const o = document.getElementById("o_" + level + "_" + check);
-  b.innerHTML = badge(null, "running…");
-  const r = await fetch("/api/check/" + level + "/" + check);
-  const d = await r.json();
-  b.innerHTML = badge(d.ok, d.ok ? "PASS" : "FAIL");
-  o.className = "out show"; o.textContent = d.detail || "";
+// lines worth showing in the Answer banner
+const KEY = /^(RESULT:|DIFF |NO |exit \d|.*(Good job\.|Nope\.)|.*bytes changed|.*sha256 mismatch|.*ERROR at)/;
+async function runCheck(id) {
+  const btn = document.querySelector(`[data-check="${id}"]`);
+  const v = document.querySelector(`[data-verdict="${id}"]`);
+  const show = document.querySelector(`[data-show="${id}"]`);
+  const out = document.querySelector(`[data-out="${id}"]`);
+  const test = btn.closest(".test");
+  test.classList.add("running"); btn.disabled = true;
+  v.className = "verdict"; v.querySelector(".w").textContent = "";
+  v.querySelector(".lines").textContent = "running…";
+  let d;
+  try { d = await (await fetch("/api/check/" + id, {cache: "no-store"})).json(); }
+  catch (e) { d = {passed: false, result: "KO", expect: "OK", output: String(e), command: "", exit_code: -1}; }
+  // rev-compare / rev-anykey: the differing lines and the RESULT; else the key lines
+  const all = d.output.split("\n").map(l => l.replace("Please enter key: ", "").trim());
+  const result = all.filter(l => l.startsWith("RESULT:"));
+  const lines = result.length
+    ? [...all.filter(l => /^(DIFF|NO) /.test(l)).slice(0, 3), ...result]
+    : all.filter(l => KEY.test(l)).slice(-4);
+  v.className = "verdict " + (d.passed ? "pass" : "fail");
+  v.querySelector(".w").textContent = (d.passed ? "✓ " : "✗ ") + d.result +
+    (d.expect === "KO" ? (d.passed ? ", as it must" : ", should be KO") : "");
+  v.querySelector(".lines").innerHTML = lines.map(l => `<code>${esc(l)}</code>`).join("<br>") || "";
+  out.textContent = `$ ${d.command}\nexit code ${d.exit_code}\n\n${d.output}`;
+  show.hidden = false;
+  test.classList.remove("running"); btn.disabled = false;
+  // the badge of a test reflects its own check (the break has its own banner)
+  const badge = document.querySelector(`[data-badge="${id}"]`);
+  if (badge) { badge.className = "badge " + (d.passed ? "ok" : "bad"); badge.textContent = d.passed ? "✓ OK" : "✗ KO"; }
+  return d.passed;
 }
+document.addEventListener("click", e => {
+  const b = e.target.closest("[data-check]");
+  if (b) return runCheck(b.dataset.check);
+  const s = e.target.closest("[data-show]");
+  if (s) {
+    const out = document.querySelector(`[data-out="${s.dataset.show}"]`);
+    out.classList.toggle("show");
+    s.textContent = out.classList.contains("show") ? "Hide full output" : "Show full output";
+  }
+});
+document.querySelectorAll("[data-runall]").forEach(btn => btn.addEventListener("click", async () => {
+  const g = btn.dataset.runall, sum = $("sum-" + g);
+  const ids = [...document.querySelectorAll(`#g-${g} [data-check]`)].map(b => b.dataset.check);
+  btn.disabled = true; let good = 0;
+  for (const [i, id] of ids.entries()) {
+    sum.className = "sum"; sum.textContent = `running ${i + 1} / ${ids.length}…`;
+    if (await runCheck(id)) good++;
+  }
+  sum.className = "sum " + (good === ids.length ? "pass" : "fail");
+  sum.textContent = `${good} / ${ids.length} as expected (tests and breaks)`;
+  btn.disabled = false;
+}));
 
-async function dis(level) {
-  const out = document.getElementById("disout");
+// ---------- section 5: disassembly ----------
+const FUNCS = {
+  level1: [["main", ""]],
+  level2: [["main", ""], ["no", "prints Nope., exit(1)"], ["ok", "prints Good job."], ["xd", "decoy, never called"]],
+  level3: [["main", ""], ["___syscall_malloc", "3 underscores: prints Nope., exit(1)"],
+           ["____syscall_malloc", "4 underscores: prints Good job."], ["wt", "decoy, never called"]],
+};
+$("fn-buttons").innerHTML = Object.entries(FUNCS).map(([lv, fns]) => fns.map(([f, why]) =>
+  `<button class="ghost small" type="button" title="${esc(why)}" onclick="dis('${lv}','${f}')">${lv} ${f}</button>`).join("")).join("");
+async function dis(level, func) {
+  const out = $("disout");
   out.className = "out show"; out.textContent = "loading…";
-  const r = await fetch("/api/disasm/" + level + "?func=main");
-  const d = await r.json();
-  out.textContent = d.disasm;
+  const d = await (await fetch(`/api/disasm/${level}?func=${func}`)).json();
+  const why = (FUNCS[level].find(f => f[0] === func) || [])[1];
+  out.textContent = (why ? `; ${func}: ${why}\n` : "") + d.disasm;
 }
 </script>
 </body>

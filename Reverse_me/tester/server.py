@@ -1,76 +1,111 @@
 #!/usr/bin/env python3
-"""Small HTTP server for the Reverse me manual.
+"""Reverse me tester - serves the manual and runs the checks.
 
-Serves the static manual and a few JSON endpoints that run the binaries,
-compile the submitted source.c, apply the bonus patches and show the
-disassembly. Everything runs locally inside the container; nothing reaches
-the network.
+GET  /                  the manual (manual/index.html)
+GET  /api/checks        every check: its id and the exact command it runs
+GET  /api/check/ID      run one check, compare with its expected result
+POST /api/run           run one binary with a key typed in the manual
+GET  /api/disasm/LEVEL  objdump of one function (?func=main)
+GET  /api/info          file type and submitted password of each binary
+
+Every check is a fixed command defined below: the browser only chooses which
+one to run by its name, it never sends a command. The manual shows each
+command prefixed with "docker exec reverse_me", so the evaluator can run the
+very same thing in a terminal. Everything runs inside the container, as the
+unprivileged user "rev"; nothing reaches the network.
 """
 import json
 import os
 import re
+import shlex
 import subprocess
-import shutil
-import tempfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
 ROOT = "/rev"
 MANUAL = os.path.join(ROOT, "tester", "manual")
 BIN = os.path.join(ROOT, "binary")
-PATCHED = os.path.join(ROOT, "bonus", "patched")
-TIMEOUT = 10
-
+TIMEOUT = 60
 LEVELS = ("level1", "level2", "level3")
 
 
-def run_binary(path, password):
-    """Feed one line to a crackme, return (stdout, exit code)."""
+# Each check:
+#   cmd     exactly what the manual shows after "docker exec reverse_me"
+#   ok      (exit code, output) -> True if the command's own answer is OK
+#   expect  "OK" for a normal test; "KO" for a Break step, where the point is
+#           that the check notices a wrong submission
+CHECKS = {}
+for lv in LEVELS:
+    CHECKS[lv + "_password"] = dict(
+        cmd=["sh", "-c", 'cat %s/password | ./binary/%s; echo "exit $?"' % (lv, lv)],
+        ok=lambda rc, out: "Good job." in out and re.search(r"(?m)^exit 0$", out) is not None,
+        expect="OK")
+    CHECKS[lv + "_wrong"] = dict(
+        cmd=["sh", "-c", 'echo wrong_123 | ./binary/%s; echo "exit $?"' % lv],
+        ok=lambda rc, out: "Nope." in out and "Good job." not in out,
+        expect="OK")
+    CHECKS[lv + "_source"] = dict(
+        cmd=["rev-compare", lv],
+        ok=lambda rc, out: rc == 0, expect="OK")
+    CHECKS[lv + "_source_fake"] = dict(
+        cmd=["rev-compare", lv, "tester/fake/%s.c" % lv],
+        ok=lambda rc, out: rc == 0, expect="KO")
+    CHECKS[lv + "_patch"] = dict(
+        cmd=["rev-anykey", "bonus/patched/" + lv],
+        ok=lambda rc, out: rc == 0, expect="OK")
+    CHECKS[lv + "_patch_orig"] = dict(
+        cmd=["rev-anykey", "binary/" + lv],
+        ok=lambda rc, out: rc == 0, expect="KO")
+# patch.sh must refuse anything but the binaries from the intra: here level1
+# gets one extra byte, so its sha256 no longer matches.
+CHECKS["patch_run_modified"] = dict(
+    cmd=["sh", "-c", "rm -rf /tmp/notorig && mkdir /tmp/notorig && cp binary/* /tmp/notorig/"
+         " && printf x >> /tmp/notorig/level1 && sh bonus/patch.sh /tmp/notorig /tmp/notorig/out"],
+    ok=lambda rc, out: rc == 0, expect="KO")
+CHECKS["patch_run"] = dict(
+    cmd=["sh", "bonus/patch.sh"],
+    ok=lambda rc, out: rc == 0 and len(re.findall(r"level\d: \d+ bytes changed", out)) == 3,
+    expect="OK")
+
+
+def display(check_id):
+    return "docker exec reverse_me " + shlex.join(CHECKS[check_id]["cmd"])
+
+
+def run_check(check_id):
+    check = CHECKS[check_id]
     try:
-        p = subprocess.run(
-            [path],
-            input=(password + "\n").encode(),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            timeout=TIMEOUT,
-        )
+        p = subprocess.run(check["cmd"], cwd=ROOT, stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, timeout=TIMEOUT)
+        out, rc = p.stdout.decode(errors="replace"), p.returncode
+    except subprocess.TimeoutExpired:
+        out, rc = "[no answer after %d s: stopped]" % TIMEOUT, -1
+    result = "OK" if check["ok"](rc, out) else "KO"
+    return {
+        "id": check_id,
+        "command": display(check_id),
+        "result": result,                       # what the command itself says
+        "expect": check["expect"],
+        "passed": result == check["expect"],    # what the manual shows as ✓ / ✗
+        "exit_code": rc,
+        "output": out.strip()[-8000:],
+    }
+
+
+def run_binary(level, key):
+    """Feed one line typed in the manual to an original binary."""
+    try:
+        p = subprocess.run([os.path.join(BIN, level)], input=(key + "\n").encode(),
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=10)
         return p.stdout.decode(errors="replace"), p.returncode
     except subprocess.TimeoutExpired:
         return "(timeout)", -1
-    except OSError as e:
-        return "(cannot run: %s)" % e, -1
 
 
-def passed(out):
-    return "Good job." in out
-
-
-def read_password(level):
-    with open(os.path.join(ROOT, level, "password"), "rb") as f:
-        return f.read().rstrip(b"\n").decode(errors="replace")
-
-
-def compile_source(level):
-    """Compile level/source.c; 32-bit for level1/level2. Returns (ok, path|err)."""
-    src = os.path.join(ROOT, level, "source.c")
-    if not os.path.exists(src):
-        return False, "source.c not found"
-    out = tempfile.mktemp(prefix=level + "_")
-    cmd = ["gcc", "-w", "-o", out, src]
-    if level in ("level1", "level2"):
-        cmd.insert(1, "-m32")
-    p = subprocess.run(cmd, stderr=subprocess.PIPE, timeout=30)
-    if p.returncode != 0:
-        return False, p.stderr.decode(errors="replace")
-    return True, out
-
-
-def disasm(path, func="main"):
+def disasm(path, func):
     try:
-        out = subprocess.run(
-            ["objdump", "-d", "-M", "intel", "--no-show-raw-insn", path],
-            stdout=subprocess.PIPE, timeout=TIMEOUT,
-        ).stdout.decode(errors="replace")
+        out = subprocess.run(["objdump", "-d", "-M", "intel", "--no-show-raw-insn", path],
+                             stdout=subprocess.PIPE, timeout=10).stdout.decode(errors="replace")
     except Exception as e:
         return "(objdump failed: %s)" % e
     lines, grab = [], False
@@ -84,64 +119,9 @@ def disasm(path, func="main"):
     return "\n".join(lines) if lines else "(function %s not found)" % func
 
 
-# ---- checks: each returns a dict {name, ok, detail} ----
-
-def check_password(level):
-    pw = read_password(level)
-    out, code = run_binary(os.path.join(BIN, level), pw)
-    return {
-        "ok": passed(out),
-        "detail": "password = %r\n%s(exit %d)" % (pw, out, code),
-    }
-
-
-def check_wrong(level):
-    out, code = run_binary(os.path.join(BIN, level), "definitely_wrong_000")
-    return {
-        "ok": (not passed(out)) and "Nope." in out,
-        "detail": "wrong input -> %s(exit %d)" % (out, code),
-    }
-
-
-def check_source(level):
-    ok, res = compile_source(level)
-    if not ok:
-        return {"ok": False, "detail": "compile error:\n" + res}
-    tests = [read_password(level), "wrong_123", "", "0", "42"]
-    lines, allmatch = [], True
-    for t in tests:
-        o1, c1 = run_binary(os.path.join(BIN, level), t)
-        o2, c2 = run_binary(res, t)
-        same = (passed(o1) == passed(o2))
-        allmatch = allmatch and same
-        lines.append("  %-20r orig=%-10s source=%-10s %s" % (
-            t, "GOOD" if passed(o1) else "nope",
-            "GOOD" if passed(o2) else "nope",
-            "ok" if same else "DIFF"))
-    os.remove(res)
-    return {"ok": allmatch, "detail": "source.c vs original:\n" + "\n".join(lines)}
-
-
-def check_patch(level):
-    path = os.path.join(PATCHED, level)
-    if not os.path.exists(path):
-        return {"ok": False, "detail": "patched binary missing (run patch.sh)"}
-    inputs = ["", "anything", "WRONG", read_password(level)]
-    lines, allgood = [], True
-    for t in inputs:
-        out, code = run_binary(path, t)
-        g = passed(out)
-        allgood = allgood and g
-        lines.append("  %-20r -> %s" % (t, "Good job." if g else out.strip()))
-    return {"ok": allgood, "detail": "patched accepts any input:\n" + "\n".join(lines)}
-
-
-CHECKS = {
-    "password": check_password,
-    "wrong": check_wrong,
-    "source": check_source,
-    "patch": check_patch,
-}
+def read_password(level):
+    with open(os.path.join(ROOT, level, "password"), "rb") as f:
+        return f.read().rstrip(b"\n").decode(errors="replace")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -153,68 +133,55 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(data)
 
+    def _json(self, obj, code=200):
+        self._send(code, json.dumps(obj))
+
     def do_POST(self):
-        u = urlparse(self.path)
+        if urlparse(self.path).path != "/api/run":
+            return self._json({"error": "not found"}, 404)
         length = int(self.headers.get("Content-Length", 0))
-        raw = self.rfile.read(length) if length else b"{}"
         try:
-            body = json.loads(raw or b"{}")
+            body = json.loads(self.rfile.read(length) or b"{}")
         except ValueError:
             body = {}
-        if u.path == "/api/run":
-            level = body.get("level", "")
-            pw = body.get("password", "")
-            if level not in LEVELS:
-                return self._send(400, json.dumps({"error": "bad level"}))
-            out, code = run_binary(os.path.join(BIN, level), pw)
-            return self._send(200, json.dumps({
-                "output": out, "code": code, "ok": passed(out)}))
-        return self._send(404, json.dumps({"error": "not found"}))
+        level, key = body.get("level", ""), str(body.get("password", ""))
+        if level not in LEVELS:
+            return self._json({"error": "bad level"}, 400)
+        out, code = run_binary(level, key)
+        return self._json({"output": out, "code": code, "ok": "Good job." in out})
 
     def do_GET(self):
         u = urlparse(self.path)
         path = u.path
-        if path == "/" or path == "/index.html":
-            return self._serve_file(os.path.join(MANUAL, "index.html"), "text/html")
+        if path in ("/", "/index.html"):
+            return self._serve_file(os.path.join(MANUAL, "index.html"), "text/html; charset=utf-8")
         if path == "/style.css":
             return self._serve_file(os.path.join(MANUAL, "style.css"), "text/css")
+        if path == "/api/checks":
+            return self._json({cid: display(cid) for cid in CHECKS})
         if path.startswith("/api/check/"):
-            m = re.match(r"^/api/check/(level[123])/(\w+)$", path)
-            if not m:
-                return self._send(400, json.dumps({"error": "bad check"}))
-            level, name = m.group(1), m.group(2)
-            fn = CHECKS.get(name)
-            if not fn:
-                return self._send(400, json.dumps({"error": "unknown check"}))
-            try:
-                res = fn(level)
-            except Exception as e:
-                res = {"ok": False, "detail": "error: %s" % e}
-            res["level"], res["check"] = level, name
-            return self._send(200, json.dumps(res))
-        if path.startswith("/api/disasm/"):
-            m = re.match(r"^/api/disasm/(level[123])$", path)
-            if not m:
-                return self._send(400, json.dumps({"error": "bad level"}))
-            level = m.group(1)
-            q = parse_qs(u.query)
-            func = q.get("func", ["main"])[0]
+            cid = path.rsplit("/", 1)[1]
+            if cid not in CHECKS:
+                return self._json({"error": "unknown check"}, 404)
+            return self._json(run_check(cid))
+        m = re.match(r"^/api/disasm/(level[123])$", path)
+        if m:
+            func = parse_qs(u.query).get("func", ["main"])[0]
             if not re.match(r"^\w+$", func):
-                return self._send(400, json.dumps({"error": "bad func"}))
-            return self._send(200, json.dumps({
-                "disasm": disasm(os.path.join(BIN, level), func)}))
+                return self._json({"error": "bad func"}, 400)
+            return self._json({"disasm": disasm(os.path.join(BIN, m.group(1)), func)})
         if path == "/api/info":
             info = {}
             for lv in LEVELS:
-                p = subprocess.run(["file", os.path.join(BIN, lv)],
-                                   stdout=subprocess.PIPE).stdout.decode()
-                info[lv] = {"file": p.split(":", 1)[1].strip(),
+                p = subprocess.run(["file", os.path.join(BIN, lv)], stdout=subprocess.PIPE)
+                info[lv] = {"file": p.stdout.decode().split(":", 1)[1].strip(),
                             "password": read_password(lv)}
-            return self._send(200, json.dumps(info))
-        return self._send(404, json.dumps({"error": "not found"}))
+            return self._json(info)
+        return self._json({"error": "not found"}, 404)
 
     def _serve_file(self, path, ctype):
         try:
@@ -225,5 +192,4 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    srv = ThreadingHTTPServer(("0.0.0.0", 8000), Handler)
-    srv.serve_forever()
+    ThreadingHTTPServer(("0.0.0.0", 8000), Handler).serve_forever()

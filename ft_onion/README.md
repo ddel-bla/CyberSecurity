@@ -48,8 +48,10 @@ reachable through Tor: the manual says when.
 ## 3. Open the manual
 
 Open <http://localhost:8080> in a browser. It shows the `.onion` address, how to
-open the site, live checks of HTTP and SSH through Tor, the commands to verify
-everything by hand and an evaluation checklist.
+open the site, tests grouped by topic (HTTP, SSH, no open ports) and an
+evaluation checklist. Each test says what to watch in
+`docker logs -f --tail 0 ft_onion`, and runs either with a button or with the
+same command in a terminal.
 
 ## Stop
 

@@ -19,6 +19,7 @@ COPY server.py   /opt/tester/server.py
 COPY manual/     /opt/tester/manual/
 COPY entrypoint.sh /entrypoint.sh
 RUN chmod 700 /root/.ssh && chmod 600 /root/.ssh/config \
- && chmod 755 /usr/local/bin/onion /usr/local/bin/onion-curl /usr/local/bin/onion-ssh /entrypoint.sh
+ && chmod 755 /usr/local/bin/onion /usr/local/bin/onion-curl /usr/local/bin/onion-status \
+             /usr/local/bin/onion-ssh /entrypoint.sh
 
 CMD ["/entrypoint.sh"]

@@ -1,0 +1,16 @@
+#!/bin/bash
+# GET several paths of the hidden service through Tor and print the HTTP status
+# of each one, as "STATUS /path".
+#   onion-status /path ...       e.g.  onion-status / /etc/passwd /.git/config
+# --path-as-is: send "/../" exactly as written (curl would remove it before
+# sending), so that it is Nginx that has to refuse to leave the web folder.
+# -o /dev/null for every URL: only the status matters, not the bodies.
+set -eo pipefail
+HOST=$(onion)
+args=()
+for path in "$@"; do
+    args+=("http://$HOST$path" -o /dev/null)
+done
+set -x
+curl --socks5-hostname 127.0.0.1:9050 --max-time 120 -sS --path-as-is \
+     -w '%{http_code} %{url_effective}\n' "${args[@]}" | sed "s|http://$HOST||"

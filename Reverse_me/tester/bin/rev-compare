@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""Compare a C re-implementation with the original crackme.
+
+    rev-compare LEVEL [SOURCE.c]        default SOURCE.c: LEVEL/source.c
+
+Compiles SOURCE.c (32-bit for level1 and level2, like the originals), feeds the
+same inputs to both programs and compares everything they print and their exit
+code. Exit status: 0 = identical on every input, 1 = at least one difference,
+2 = it does not compile.
+
+The inputs exercise the algorithm, not only "right password / garbage": a
+program that just compares the input with the known password gets those two
+right too. Alternative passwords that only the real algorithm accepts, near
+misses and wrong prefixes are what tell a faithful re-implementation apart.
+"""
+import os
+import subprocess
+import sys
+import tempfile
+
+ROOT = "/rev"
+TIMEOUT = 10
+
+# Inputs that only a faithful re-implementation answers like the original.
+# The password from LEVEL/password is always tried first.
+INPUTS = {
+    "level1": [
+        "__stack_check_",              # strcmp, not a prefix match
+        "__stack_chec",                # one character short
+        "__STACK_CHECK",               # case matters
+    ],
+    "level2": [
+        "00357108097098101114101",     # (char)357 = 357 - 256 = 101 = 'e'
+        "00101108+97098101114101",     # atoi() accepts a sign: "+97" = 97
+        "00101108097098101114101999",  # %23s: what follows is never read
+        "00101108097098101114100",     # last group wrong: "delaberd"
+        "01101108097098101114101",     # input[1] must be '0'
+        "10101108097098101114101",     # input[0] must be '0'
+        "00",                          # prefix only: key stays "d"
+    ],
+    "level3": [
+        "42298298298298298298298",     # 298 - 256 = 42 = '*'
+        "42+42+42+42+42+42+42+42",     # atoi("+42") = 42
+        "42042042042042042042042999",  # %23s: what follows is never read
+        "42042042042042042042043",     # last group wrong: strcmp returns 1
+        "24042042042042042042042",     # wrong prefix
+    ],
+}
+COMMON = ["wrong_123", "", "0", "42", "A" * 40]   # "42": level3 prefix only, key stays "*"
+
+
+def run(path, text):
+    """Feed one line, return (everything printed, exit code)."""
+    try:
+        p = subprocess.run([path], input=(text + "\n").encode(),
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           timeout=TIMEOUT)
+        return p.stdout.decode(errors="replace"), p.returncode
+    except subprocess.TimeoutExpired:
+        return "(timeout)", -1
+
+
+def show(out, code):
+    shown = out.replace("Please enter key: ", "").strip().replace("\n", " | ")
+    return "%s (exit %d)" % (shown or "-", code)
+
+
+def main():
+    if len(sys.argv) not in (2, 3) or sys.argv[1] not in INPUTS:
+        sys.exit("usage: rev-compare level1|level2|level3 [SOURCE.c]")
+    level = sys.argv[1]
+    src = sys.argv[2] if len(sys.argv) == 3 else os.path.join(level, "source.c")
+    os.chdir(ROOT)
+    with open(os.path.join(level, "password")) as f:
+        password = f.read().rstrip("\n")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = os.path.join(tmp, level)
+        cmd = ["gcc", "-w", "-o", exe, src]
+        if level != "level3":
+            cmd.insert(1, "-m32")
+        print("$ " + " ".join(cmd))
+        p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        if p.returncode:
+            print(p.stdout.decode(errors="replace"))
+            print("RESULT: %s does not compile" % src)
+            sys.exit(2)
+
+        print("comparing binary/%s with %s (output and exit code):\n" % (level, src))
+        inputs = [password] + INPUTS[level] + COMMON
+        diffs = 0
+        for text in inputs:
+            o1, c1 = run(os.path.join("binary", level), text)
+            o2, c2 = run(exe, text)
+            same = (o1, c1) == (o2, c2)
+            diffs += not same
+            print("  %-4s %-28r original: %-24s %s: %s" % (
+                "ok" if same else "DIFF", text, show(o1, c1),
+                os.path.basename(src), show(o2, c2)))
+
+    print()
+    if diffs:
+        print("RESULT: %d of %d inputs differ" % (diffs, len(inputs)))
+        sys.exit(1)
+    print("RESULT: identical on all %d inputs" % len(inputs))
+
+
+if __name__ == "__main__":
+    main()

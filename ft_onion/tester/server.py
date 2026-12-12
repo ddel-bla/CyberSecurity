@@ -12,6 +12,7 @@ one to run, it never sends a command.
 import json
 import os
 import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -22,74 +23,100 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 PORT = 8080
 MANUAL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "manual")
 TOR_LOG = "/var/log/tor/notices.log"
-TIMEOUT = 200
+# A check gives up after TIMEOUT seconds. Once the service is reachable a check
+# takes a few seconds, so a short limit is enough, and a stopped or broken
+# service shows KO quickly instead of making the evaluator wait minutes.
+TIMEOUT = 30
 
 SSH_BATCH = ["-o", "BatchMode=yes"]   # never wait for a password prompt
 
-# id: (command, expected result shown in the page, test on (exit code, output))
+# "Only index.html exists": path -> accepted HTTP status codes. The useful ones
+# exist on the disk of the container but outside the web folder: if any of them
+# were served, files would leak, which a made-up name cannot show.
+PATHS = {
+    "/": ["200"],
+    "/index.html": ["200"],
+    "/secret.html": ["404"],            # does not exist anywhere
+    "/etc/passwd": ["404"],             # exists, but outside root
+    "/.git/config": ["403"],            # hidden file: "location ~ /\." denies it
+    "/../../etc/passwd": ["400", "404"],  # path traversal out of root
+}
+
+# Each check:
+#   cmd   exactly the command the manual shows for the terminal, after
+#         "docker exec ft_onion_tester": the button and the evaluator run the same thing
+#   ok    test on (exit code, output): True = OK, False = KO
+#   keys  regex of the output lines that decide the result; the manual shows
+#         only those lines (the full output stays one click away)
 CHECKS = {
     # ---- HTTP ---------------------------------------------------------------
-    "http_page": (
-        ["onion-curl", "-sS", "-i"],
-        "HTTP 200, the page is returned, Nginx version hidden",
-        lambda rc, out: rc == 0 and re.search(r"(?m)^HTTP/\S+ 200", out) is not None
+    "http_page": dict(
+        cmd=["onion-curl", "-sS", "-i"],
+        ok=lambda rc, out: rc == 0 and re.search(r"(?m)^HTTP/\S+ 200", out) is not None
         and "ft_onion" in out and re.search(r"(?im)^server: nginx\s*$", out) is not None,
+        keys=r"^HTTP/|^[Ss]erver:|<title>",
     ),
-    "http_404": (
-        ["onion-curl", "-sS", "-o", "/dev/null", "-w", "HTTP %{http_code}\\n", "/secret.html"],
-        "HTTP 404: there is nothing but index.html",
-        lambda rc, out: "HTTP 404" in out,
+    "http_paths": dict(
+        cmd=["onion-status", *PATHS],
+        ok=lambda rc, out: rc == 0 and all(
+            re.search(rf"(?m)^({'|'.join(codes)}) {re.escape(path)}$", out)
+            for path, codes in PATHS.items()),
+        keys=r"^\d{3} /",
     ),
-    "http_post": (
-        ["onion-curl", "-sS", "-o", "/dev/null", "-w", "HTTP %{http_code}\\n", "-X", "POST"],
-        "HTTP 405: only GET and HEAD are allowed",
-        lambda rc, out: "HTTP 405" in out,
+    # POST to a path that does not exist: only the "if ($request_method ...)"
+    # rule answers 405 there. Without it, try_files answers 404 first. (POST /
+    # would prove nothing: Nginx refuses POST on a static file with 405 anyway.)
+    "http_post": dict(
+        cmd=["onion-curl", "-sS", "-i", "-X", "POST", "/nope"],
+        ok=lambda rc, out: re.search(r"(?m)^HTTP/\S+ 405", out) is not None,
+        keys=r"^HTTP/",
     ),
-    "http_direct": (
-        ["curl", "-sS", "--max-time", "5", "http://ft_onion/"],
-        "Fails: the service cannot be reached without Tor",
-        lambda rc, out: rc != 0,
+    "http_direct": dict(
+        cmd=["curl", "-sS", "--max-time", "5", "http://ft_onion/"],
+        ok=lambda rc, out: rc != 0,
+        keys=r"^curl: |<title>",
     ),
     # ---- SSH ----------------------------------------------------------------
-    "ssh_login": (
-        ["onion-ssh", *SSH_BATCH, "--", "echo user=$(whoami) host=$(hostname)"],
-        "Logged in as onion with the key, no password asked",
-        lambda rc, out: rc == 0 and "user=onion" in out,
+    "ssh_login": dict(
+        cmd=["onion-ssh", *SSH_BATCH, "--", "whoami"],
+        ok=lambda rc, out: rc == 0 and re.search(r"(?m)^onion$", out) is not None,
+        keys=r"^onion$|Permission denied",
     ),
-    "ssh_algos": (
-        ["sh", "-c", "onion-ssh -v -o BatchMode=yes -- true 2>&1 "
-                     "| grep -E 'Remote protocol|kex: algorithm|host key algorithm|cipher:|Authenticated'"],
-        "Only modern algorithms are negotiated, login by public key",
-        lambda rc, out: "Authenticated" in out and "publickey" in out,
+    "ssh_algos": dict(
+        cmd=["onion-ssh", "-v", *SSH_BATCH, "--", "true"],
+        ok=lambda rc, out: rc == 0 and re.search(r'Authenticated .* using "publickey"', out) is not None,
+        keys=r"remote software version|kex: algorithm:|kex: host key algorithm|kex: server->client cipher|Authenticated |Permission denied",
     ),
-    "ssh_password": (
-        ["onion-ssh", *SSH_BATCH, "-o", "PubkeyAuthentication=no",
-         "-o", "PreferredAuthentications=password,keyboard-interactive", "--", "true"],
-        "Refused: Permission denied (publickey)",
-        lambda rc, out: rc != 0 and "Permission denied (publickey)" in out,
+    "ssh_password": dict(
+        cmd=["onion-ssh", *SSH_BATCH, "-o", "PubkeyAuthentication=no", "--", "true"],
+        ok=lambda rc, out: rc != 0 and "Permission denied (publickey)" in out,
+        keys=r"Permission denied|^onion$",
     ),
-    "ssh_root": (
-        ["onion-ssh", *SSH_BATCH, "-l", "root", "--", "true"],
-        "Refused: root can never log in",
-        lambda rc, out: rc != 0 and "Permission denied" in out,
+    "ssh_root": dict(
+        cmd=["onion-ssh", *SSH_BATCH, "-l", "root", "--", "true"],
+        ok=lambda rc, out: rc != 0 and "Permission denied" in out,
+        keys=r"Permission denied",
     ),
-    "ssh_forward": (
-        ["onion-ssh", *SSH_BATCH, "-o", "ExitOnForwardFailure=yes",
-         "-R", "9999:127.0.0.1:80", "-N"],
-        "Refused: the server cannot be used as a tunnel",
-        lambda rc, out: rc != 0 and "forwarding failed" in out,
+    "ssh_forward": dict(
+        cmd=["onion-ssh", *SSH_BATCH, "-o", "ExitOnForwardFailure=yes",
+             "-R", "9999:127.0.0.1:80", "-N"],
+        ok=lambda rc, out: rc != 0 and "forwarding failed" in out,
+        keys=r"forwarding failed|Permission denied",
     ),
-    "ssh_cipher": (
-        ["onion-ssh", *SSH_BATCH, "-c", "aes128-cbc", "--", "true"],
-        "Refused: weak cipher (CBC) not offered",
-        lambda rc, out: rc != 0 and "no matching cipher" in out,
+    "ssh_cipher": dict(
+        cmd=["onion-ssh", *SSH_BATCH, "-c", "aes128-cbc", "--", "true"],
+        ok=lambda rc, out: rc != 0 and "no matching cipher" in out,
+        keys=r"no matching cipher|Permission denied",
     ),
-    "ssh_kex": (
-        ["onion-ssh", *SSH_BATCH, "-o", "KexAlgorithms=diffie-hellman-group14-sha256", "--", "true"],
-        "Refused: old key exchange not offered",
-        lambda rc, out: rc != 0 and "no matching key exchange" in out,
+    "ssh_kex": dict(
+        cmd=["onion-ssh", *SSH_BATCH, "-o", "KexAlgorithms=diffie-hellman-group14-sha256", "--", "true"],
+        ok=lambda rc, out: rc != 0 and "no matching key exchange" in out,
+        keys=r"no matching key exchange|Permission denied",
     ),
 }
+
+# Lines that explain a failure whatever the check (shown as key lines too)
+ERROR_KEYS = r"timed out|Could not resolve|Connection refused|Connection closed|No route|no answer after|Host key verification"
 
 
 def tor_bootstrap():
@@ -152,24 +179,48 @@ def status():
         # only if the check was done for this start of the service
         "reachable": bool(key[0]) and reachable["ok"] and reachable["key"] == key,
         "key": os.path.isfile("/shared/id_ed25519"),
+        "check_timeout": TIMEOUT,
     }
 
 
 def run_check(check_id):
-    cmd, expected, test = CHECKS[check_id]
+    cmd = CHECKS[check_id]["cmd"]
     start = time.time()
+    # Own process group: on timeout the whole group is killed, including the
+    # netcat that ssh starts as ProxyCommand (killing only ssh would leave nc
+    # holding the output pipe open, and the check would never return).
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            text=True, errors="replace", start_new_session=True)
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=TIMEOUT)
-        rc, out = proc.returncode, (proc.stdout + proc.stderr)
+        out, _ = proc.communicate(timeout=TIMEOUT)
+        rc = proc.returncode
     except subprocess.TimeoutExpired:
-        rc, out = -1, f"timeout after {TIMEOUT} s"
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        out, _ = proc.communicate()
+        rc = -1
+        out = (out or "") + f"\n[no answer after {TIMEOUT} s: the check was stopped]"
+    return summarize(check_id, rc, out, time.time() - start)
+
+
+def summarize(check_id, rc, out, seconds):
+    """The answer sent to the manual: OK/KO, the key lines and the full output."""
+    check = CHECKS[check_id]
     out = out.strip()
+    lines = [line.rstrip() for line in out.splitlines()]
+    keys = [line for line in lines
+            if re.search(check["keys"], line) or re.search(ERROR_KEYS, line)]
+    if not keys:                       # nothing recognised: show the end of the output
+        keys = [line for line in lines if line.strip()][-3:]
     return {
         "id": check_id,
-        "expected": expected,
-        "passed": bool(test(rc, out)),
+        "command": "docker exec ft_onion_tester " + shlex.join(check["cmd"]),
+        "passed": bool(check["ok"](rc, out)),
         "exit_code": rc,
-        "seconds": round(time.time() - start, 1),
+        "seconds": round(seconds, 1),
+        "keys": keys[:8],
         "output": out[-6000:],
     }
 
@@ -196,6 +247,12 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.send_json({"error": "unknown check"}, 404)
             return self.send_json(run_check(check_id))
         return super().do_GET()
+
+    def end_headers(self):
+        # The manual changes with the project: never let the browser show an old copy
+        if not self.path.startswith("/api/"):
+            self.send_header("Cache-Control", "no-store")
+        super().end_headers()
 
     def log_message(self, fmt, *args):
         if self.path.startswith("/api/check/"):

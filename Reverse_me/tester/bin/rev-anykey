@@ -1,0 +1,52 @@
+#!/usr/bin/env python3
+"""Check that a crackme accepts any key.
+
+    rev-anykey BINARY            e.g.  rev-anykey bonus/patched/level2
+
+Feeds several keys (empty, garbage, wrong prefixes, too long, and the real
+password) and reports what each one prints. Exit status 0 = "Good job." for
+every key. On an original binary it must fail: that is what shows the
+"accepts any key" result comes from the patch, not from the chosen inputs.
+"""
+import os
+import subprocess
+import sys
+
+ROOT = "/rev"
+
+
+def main():
+    if len(sys.argv) != 2:
+        sys.exit("usage: rev-anykey BINARY")
+    os.chdir(ROOT)
+    path = sys.argv[1]
+    level = os.path.basename(path)
+    keys = ["", "anything", "WRONG", "00", "42", "A" * 40]
+    try:
+        with open(os.path.join(level, "password")) as f:
+            keys.append(f.read().rstrip("\n"))
+    except OSError:
+        pass
+    if not os.path.isfile(path):
+        print("RESULT: %s does not exist (run: sh bonus/patch.sh)" % path)
+        sys.exit(1)
+
+    print("feeding %d keys to %s:\n" % (len(keys), path))
+    bad = 0
+    for key in keys:
+        p = subprocess.run([os.path.abspath(path)], input=(key + "\n").encode(),
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=10)
+        out = p.stdout.decode(errors="replace").replace("Please enter key: ", "").strip()
+        good = "Good job." in out
+        bad += not good
+        print("  %-4s %-44r -> %s (exit %d)" % ("ok" if good else "NO", key,
+                                               out.replace("\n", " | ") or "-", p.returncode))
+    print()
+    if bad:
+        print("RESULT: %d of %d keys refused" % (bad, len(keys)))
+        sys.exit(1)
+    print("RESULT: all %d keys accepted" % len(keys))
+
+
+if __name__ == "__main__":
+    main()

@@ -256,6 +256,45 @@ Todo esto está también en `bonus/PATCHES.md` (en inglés), que sí se entrega.
 
 ---
 
+## 5. El tester: cada comprobación tiene que poder fallar
+
+Una prueba solo demuestra algo si daría KO con una entrega mala. La primera
+versión del check de `source.c` comparaba el original y el `source.c` con la
+contraseña, `wrong_123`, vacío, `0` y `42`, y solo miraba si salía
+`Good job.`. Un `source.c` falso de tres líneas que hace
+`strcmp(input, "<contraseña>")` **pasaba en los tres niveles**: esas entradas
+solo prueban "buena → Good job" y "basura → Nope", nunca el algoritmo.
+
+Ahora (`tester/bin/rev-compare`):
+
+- Compara **toda la salida y el código de salida**, no solo el veredicto
+  (level2 y level3 hacen `exit(1)` en el Nope; level1 sale con 0).
+- Usa entradas que solo acierta el algoritmo de verdad: las **contraseñas
+  alternativas** (`00357…`, `00101108+97…`, `42298…`, `42+42…`), las que sobran
+  por `%23s`, fallos por un carácter, prefijos mal.
+- Cada check tiene un **Break**: el mismo check contra algo que debe fallar.
+
+| Check | Break (debe dar KO) |
+|---|---|
+| `rev-compare levelN` | `rev-compare levelN tester/fake/levelN.c`: un falso convincente (mismo prompt, mensajes y códigos de salida). En level2/3 solo compara con la contraseña conocida; en level1 usa `strncmp` (acepta `__stack_check_`). |
+| `rev-anykey bonus/patched/levelN` | `rev-anykey binary/levelN`: el original rechaza las claves, así que el OK viene del parche y no de las claves elegidas. |
+| `sh bonus/patch.sh` | Lo mismo sobre una copia de los binarios con un byte añadido a `level1`: `sha256 mismatch`, no escribe nada. |
+
+Otras decisiones del tester:
+
+- **El botón ejecuta el comando que se ve.** El servidor tiene una lista fija de
+  comandos (el navegador solo elige uno por su nombre) y el manual los pide al
+  servidor para mostrarlos con `docker exec reverse_me …` delante: lo que se
+  ve es lo que se ejecuta, y se puede copiar a una terminal.
+- **Nada silenciado.** Antes el `entrypoint.sh` lanzaba `patch.sh` con
+  `>/dev/null 2>&1 || true`: si fallaba, el manual solo decía "patched binary
+  missing". Ahora su salida va al log del contenedor y hay un test
+  "patch.sh runs cleanly" que la muestra.
+- **Sin root.** Los binarios vienen de fuera: todo corre como el usuario `rev`,
+  que solo puede escribir en `bonus/patched/`.
+
+---
+
 ## Preguntas clave
 
 **¿Por qué la clave de level1 se copia en trozos de 4 bytes?**

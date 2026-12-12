@@ -10,7 +10,7 @@ re-implement them in C, and (bonus) patch them to accept any password.
 | Bonus | `bonus/patch.sh` | patches copies of the binaries so they accept any key |
 | Bonus | `bonus/PATCHES.md` | every patched byte explained |
 | Environment | `Dockerfile`, `docker-compose.yml`, `Makefile` | the evaluation environment |
-| Tester | `tester/` | the web manual and its server |
+| Tester | `tester/` | the web manual and its server; `tester/bin/` the check tools (`rev-compare`, `rev-anykey`); `tester/fake/` wrong re-implementations used to prove the checks can fail |
 
 ## Why Docker
 
@@ -18,8 +18,10 @@ re-implement them in C, and (bonus) patch them to accept any password.
   ELF (32- and 64-bit); the image carries `gdb`, `binutils`, `gcc-multilib`
   and the rest, so they run and build without touching the host.
 - **One click to check everything.** The manual runs the real binaries, builds
-  each `source.c` and compares it against the original, and applies the bonus
-  patches, reporting PASS/FAIL.
+  each `source.c` and compares it against the original (output and exit code,
+  on inputs that only the real algorithm handles right), and applies the bonus
+  patches. Every button shows the exact command it runs, and each check has a
+  *Break* step that feeds it a wrong submission to show it can fail.
 - **Reproducible and isolated.** `make clean && make up` rebuilds from scratch;
   the only host port used is `127.0.0.1:8000`.
 
@@ -47,7 +49,9 @@ read the disassembly and verify the bonus patches.
 ```sh
 make shell                              # a shell inside the container
 cat level1/password | ./binary/level1   # try the submitted password
+rev-compare level2                      # source.c vs the original, input by input
 make patch                              # write bonus/patched/* inside the container
+rev-anykey bonus/patched/level2         # the patched binary accepts any key
 ```
 
 ## Stop

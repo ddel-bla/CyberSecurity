@@ -30,8 +30,15 @@ visitante. Funcionamiento simplificado:
    estos puntos de introducción".
 3. El visitante lee el descriptor, elige un relay como **punto de encuentro**
    (*rendezvous*) y avisa al servicio a través de un punto de introducción.
-4. Servicio y visitante montan cada uno **su propio circuito de 3 relays**
-   hasta el punto de encuentro, que los une.
+4. Visitante y servicio montan cada uno **su propio circuito** hasta el punto
+   de encuentro, que los une. El del visitante tiene 3 saltos y el punto de
+   encuentro es el tercero; el del servicio tiene 4, uno más antes de llegar,
+   porque el punto de encuentro lo ha elegido el visitante (si fuera un relay
+   malicioso, seguiría habiendo 3 relays entre él y el servicio).
+
+```
+visitante ─ G ─ M ─ RP ─ M ─ M ─ G ─ servicio      G guard · M middle · RP rendezvous
+```
 
 Resultado: **6 relays** entre los dos, **cifrado de extremo a extremo** y
 **ningún exit**: el tráfico nunca sale a internet.
@@ -68,10 +75,12 @@ Tor**, no el DNS normal (que no conoce `.onion`):
 ## 1. Arquitectura del proyecto
 
 ```
-            máquina del tester                 red Tor                 contenedor ft_onion
+            máquina del tester                  red Tor (6 relays, sin exit)            contenedor ft_onion
 navegador ─ localhost:8081 ─┐
-navegador ─ SOCKS :9050 ────┤ tester                                       tor ─► nginx 127.0.0.1:80
-manual    ─ localhost:8080 ─┘ (cliente Tor) ══ 3 relays ═ rdv ═ 3 relays ══  └─► sshd  127.0.0.1:4242
+navegador ─ SOCKS :9050 ────┤ tester                                                      tor ─► nginx 127.0.0.1:80
+manual    ─ localhost:8080 ─┘ (cliente Tor) ═ G ═══ M ═══ RP ═══ M ═══ M ═══ G ═           └─► sshd  127.0.0.1:4242
+                                              └ cliente: 3 ┘
+                                                          └── servicio: 4 ───┘
 ```
 
 - **`ft_onion`** (el proyecto): Nginx + OpenSSH + Tor en un contenedor.
@@ -124,9 +133,22 @@ La versión 3 es la única que admite Tor actualmente, así que no hace falta
 | `access_log /dev/stdout` | Se ve en `docker logs`. Todas las IPs son `127.0.0.1`: los visitantes llegan por Tor y el servidor **no conoce sus IPs**. |
 | Límites (`client_max_body_size 1k`, timeouts) | Es una página estática: no necesita recibir datos. Limita abusos. |
 | Cabeceras de seguridad | `nosniff`, `X-Frame-Options DENY` (no se puede incrustar en otra web), `Referrer-Policy no-referrer` (no filtrar de dónde vienes), `Content-Security-Policy` estricta: **ningún script ni recurso externo**. |
-| `if ($request_method !~ ^(GET|HEAD)$) { return 405; }` | Solo lectura. POST, PUT... → 405. |
+| `if ($request_method !~ ^(GET|HEAD)$) { return 405; }` | Solo lectura. POST, PUT... → 405, **antes** de buscar ningún archivo. |
 | `try_files $uri $uri/ =404` | Cualquier cosa que no sea `index.html` → 404. |
-| `location ~ /\. { deny all; }` | Nunca servir archivos ocultos (`.git`, `.htaccess`...). |
+| `location ~ /\. { deny all; }` | Nunca servir archivos ocultos (`.git`, `.htaccess`...) → 403, exista o no el archivo. |
+
+**Cómo probar estas reglas de verdad.** Una prueba solo vale si da KO cuando
+la regla falta. Dos trampas:
+
+- **`POST /` no prueba la regla del método**: el módulo de archivos estáticos
+  de Nginx ya rechaza POST sobre un archivo con 405, haya regla o no. Hay que
+  usar una ruta que **no existe** (`POST /nope`): con la regla → 405; sin
+  ella, `try_files` contesta antes → 404.
+- **Un nombre inventado no prueba "solo existe `index.html`"**: `/secret.html`
+  da 404 en cualquier servidor. Lo que importa son archivos que **sí existen**
+  en el contenedor pero fuera de `root`: `/etc/passwd` → 404,
+  `/../../etc/passwd` → 400 (Nginx no deja salir de `root`), `/.git/config` →
+  403. Si `root` apuntara a `/`, `/etc/passwd` daría 200.
 
 ## 4. `index.html`
 
@@ -252,9 +274,9 @@ shell, menos superficie.
 | `torrc` | Tor como **cliente**: `SocksPort 0.0.0.0:9050` con `SocksPolicy` (solo redes privadas). Lo contrario que el del servicio. |
 | `entrypoint.sh` | Arranca Tor; cuando hay dirección, lanza la **pasarela** (`socat` en 8081 → SOCKS4A → `.onion:80`); luego el servidor del manual. |
 | `ssh_config` | Para `*.onion`: `ProxyCommand nc -X 5 -x 127.0.0.1:9050 %h %p` (ssh no habla SOCKS; netcat abre la conexión por Tor), puerto 4242, usuario `onion`, clave del tester. |
-| `bin/onion`, `onion-curl`, `onion-ssh` | Atajos que imprimen el comando real que ejecutan (`set -x`). |
-| `server.py` | Sirve el manual y ejecuta las comprobaciones. **Los comandos son fijos**: el navegador solo elige cuál por su nombre; no puede mandar comandos (sin inyección). Un hilo en segundo plano pide la página por Tor hasta que responde y vuelve a empezar cada vez que el servicio se reinicia: así el manual solo marca *reachable through Tor* cuando de verdad se llega. |
-| `manual/` | La página del manual. |
+| `bin/onion`, `onion-curl`, `onion-status`, `onion-ssh` | Atajos que imprimen el comando real que ejecutan (`set -x`). `onion-status` pide varias rutas por Tor e imprime `código ruta` por cada una (con `--path-as-is`, para que `/../` llegue tal cual a Nginx). |
+| `server.py` | Sirve el manual y ejecuta las comprobaciones. **Los comandos son fijos**: el navegador solo elige cuál por su nombre; no puede mandar comandos (sin inyección). Cada comprobación se corta a los **30 s** matando todo su grupo de procesos (también el `nc` del `ProxyCommand`), así un servicio parado da FAIL enseguida. Un hilo en segundo plano pide la página por Tor hasta que responde y vuelve a empezar cada vez que el servicio se reinicia: así el manual solo marca *reachable through Tor* cuando de verdad se llega. |
+| `manual/` | La página del manual. El comando de **Watch** (`docker logs -f --tail 0 ft_onion`) es el mismo para todas las pruebas: se abre una vez y cada prueba solo dice qué línea buscar. Cada prueba tiene **Run** (botón o el mismo comando para la terminal) y **Expect**; algunas añaden **Break it**, un cambio que la pone en rojo. Los Break se hacen **dentro del contenedor en marcha** (`sed` + `nginx -s reload`, o `sshd -t` + `kill -HUP` a sshd guardando `sshd_config.orig`): efecto inmediato, sin tocar el repositorio ni esperar a que Tor vuelva a publicar el servicio. `make re` lo deshace todo, porque arranca de nuevo desde la imagen. |
 
 **SOCKS4A vs SOCKS5h**: las dos variantes mandan **el nombre** al proxy en
 lugar de resolverlo en local. Es imprescindible para `.onion`.
@@ -263,8 +285,12 @@ lugar de resolverlo en local. Es imprescindible para `.onion`.
 
 ## Cómo se ha comprobado (todo por la red Tor real)
 
-- HTTP 200 a través de Tor, `Server: nginx` sin versión, 404 para otras
-  rutas, 405 para POST.
+- HTTP 200 a través de Tor, `Server: nginx` sin versión. `/etc/passwd` → 404,
+  `/../../etc/passwd` → 400, `/.git/config` → 403; `POST /nope` → 405.
+- Que las pruebas se pueden romper: sin la regla del método, `POST /` sigue
+  dando 405 (módulo estático) pero `POST /nope` da 404; con `root /`,
+  `/etc/passwd` da 200. Cada *Break it* del manual da KO y su *Restore* vuelve
+  a OK, y el contenedor queda idéntico al repositorio.
 - Sin Tor no se llega (redes separadas). Y aunque se estuviera en la misma red:
   un contenedor puesto a propósito en la red de `ft_onion` recibe *connection
   refused* en los puertos 80 y 4242, porque solo escuchan en `127.0.0.1`.
@@ -285,7 +311,7 @@ lugar de resolverlo en local. Es imprescindible para `.onion`.
 |---|---|
 | ¿Qué es un servicio oculto? | Un servidor solo accesible dentro de Tor; ni él conoce al visitante ni el visitante su ubicación. |
 | ¿Por qué no hay que abrir puertos? | Tor solo hace conexiones salientes; los visitantes llegan por esos circuitos. |
-| ¿Cómo llega la petición? | Visitante → 3 relays → punto de encuentro ← 3 relays ← servicio. Tor reenvía al `127.0.0.1:80` de Nginx. |
+| ¿Cómo llega la petición? | Visitante → 2 relays → punto de encuentro ← 3 relays ← servicio (6 relays; el circuito del servicio tiene un salto más). Tor reenvía al `127.0.0.1:80` de Nginx. |
 | ¿De dónde sale la dirección? | Es la clave pública ed25519 del servicio (+ checksum + versión) en base32. |
 | ¿Se puede suplantar? | No sin la clave privada (`hs_ed25519_secret_key`). |
 | ¿Es seguro usar HTTP sin S? | Sí: Tor ya cifra de extremo a extremo y la dirección autentica al servidor. |
