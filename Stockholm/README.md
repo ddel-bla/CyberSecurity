@@ -22,8 +22,8 @@ make            # build the image and start the container (creates ~/infection)
 make shell      # open a shell in the container, then use stockholm there
 ```
 
-Other targets: `make infection` (recreate the sample files), `make show`
-(list them), `make test` (55 automatic checks), `make down`, `make clean`.
+Other targets: `make demo` (guided tour of every requirement), `make help`,
+`make infection`, `make show`, `make test` (55 checks), `make down`, `make clean`.
 
 **Note:** `scrypt` (the key derivation) is intentionally slow (~50 ms per file
 with `n=2^14, r=8, p=1`). With 10,000 files, encryption takes ~8 minutes.

@@ -1,11 +1,12 @@
 # irondome: cómo notar un ransomware mientras trabaja
 
-Esta guía no parte de la solución. Sigue el camino que se recorre delante del
-problema: qué se le pide al programa, qué hace de verdad un ransomware (se
-lanza uno simulado y se mira), qué hipótesis de detección sale de cada
-observación, cómo se comprueba (el ataque **sí** alerta, el trabajo normal
-**no**) y, al final, las decisiones de diseño, cada una como respuesta a un
-problema que ya se ha visto.
+Esta guía es un diario: no parte de la solución, sino del camino que se
+recorre delante del problema. Qué se le pide al programa, qué hace de verdad
+un ransomware (se lanza uno simulado y se mira), qué hipótesis de detección
+sale de cada observación y cómo se comprueba (el ataque **sí** alerta, el
+trabajo normal **no**). Cada paso empieza en un problema que dejó el
+anterior; cada intento que falla se enseña con su salida real y la decisión
+que provocó.
 
 Programa: [`irondome`](../irondome) (Python 3, solo biblioteca estándar).
 
@@ -20,11 +21,16 @@ horas, los PID, los números de inodo, los nombres de las instantáneas, los MB/
 y el % de CPU, y el segundo decimal de la entropía de los datos aleatorios
 (7,95 a 7,99).
 
+**Copias de laboratorio.** Para reproducir un primer intento que falla, sin
+tocar el programa, se copia `irondome` a `/tmp` con una pieza anulada
+(`cp /usr/local/bin/irondome /tmp/ird_algo` y un `sed` sobre la copia). Cada
+vez se dice qué pieza falta. El programa de verdad no cambia.
+
 ---
 
 ## 0. El enunciado
 
-Un programa `irondome` para Linux que:
+**Qué se pide.** Un programa `irondome` para Linux que:
 
 - solo se ejecuta como **root**, nunca pasa de **100 MB** de memoria y **no
   se para** pase lo que pase;
@@ -39,7 +45,17 @@ Un programa `irondome` para Linux que:
 Bonus: copias de seguridad **incrementales** en una carpeta del HOME del
 usuario, cada cierto intervalo configurable.
 
-El propio enunciado lo admite: no hay forma infalible de parar un ransomware.
+**Qué tenemos.** Un Linux con Python 3 (en un contenedor, sección 1) y la
+idea de que "ransomware" significa "cifra tus archivos". Nada más.
+
+**Qué no sabemos todavía.**
+
+- Qué le pasa a un archivo cuando lo cifra un ransomware y cómo se mide eso.
+- Qué huellas deja el **proceso** que cifra (CPU, librerías, lecturas).
+- Cómo se vigilan archivos sin recorrerlos una y otra vez.
+- Cómo se hace un demonio que no muera y no pase de 100 MB.
+
+El propio enunciado admite que no hay forma infalible de parar un ransomware.
 La pregunta es más modesta: **¿cómo se nota uno mientras trabaja?**
 
 ## 1. El laboratorio
@@ -74,9 +90,10 @@ cifrada `ARCHIVO.locked` y borra el original.
 > Linux normal, sin dependencias: en una VM basta con copiar `irondome` y
 > `tools/` y ejecutarlo como root. El contenedor es el **entorno de pruebas**:
 > el mismo sistema para todos, con `openssl`, un usuario que no es root y un
-> disco ext4 real montado en `/data` (hará falta en la sección 6). Con
-> `init: true`, el PID 1 es `tini` (`docker-init` en `ps`), que adopta al
-> demonio igual que `init`/`systemd` en una VM.
+> disco ext4 real montado en `/data` (lo usamos ya en la sección 3, para
+> distinguir caché de disco). Con `init: true`, el PID 1 es `tini`
+> (`docker-init` en `ps`), que adopta al demonio igual que `init`/`systemd` en
+> una VM.
 
 ---
 
@@ -232,46 +249,36 @@ Dos observaciones:
   los del `bash -c` (`$$`), que no ha leído nada: los 200 MB son de su hijo
   `cat`/`dd`. Cuando un padre recoge (`wait`) a un hijo que ha terminado,
   Linux **suma los contadores del hijo a los del padre**. Para un detector
-  que mire cada segundo, el shell parecería leer 200 MB de golpe.
+  que mire cada segundo, el shell parecería leer 200 MB de golpe. (Lo
+  comprobaremos en cuanto haya un detector que mire.)
 
 **Hipótesis 3**: un proceso cuyo `read_bytes` crece muy deprisa durante
 varios segundos está leyendo el disco de forma abusiva.
 
 ---
 
-## 4. Detector 1: entropía
+## 4. ¿Alerta si un archivo vigilado se cifra?
 
-### Las decisiones (cada una responde a algo de la sección 2)
+La hipótesis 1 pide dos cosas: saber cuánto valía cada archivo **antes**, y
+enterarse de que un archivo ha cambiado. Primer diseño, cada pieza ligada a lo
+que vimos en la sección 2:
 
-- **Referencia al arrancar.** Como lo que importa es el cambio, al arrancar
-  recorre las rutas y guarda la entropía de cada archivo.
+- **Referencia al arrancar.** Lo que importa es el cambio (`photo.jpg` ya
+  estaba a 7,99), así que al arrancar se recorren las rutas y se guarda la
+  entropía de cada archivo.
 - **inotify, no recorrer cada X segundos.** El ransomware lo cambia todo en un
   instante; recorrer `/home` una y otra vez gasta disco y llega tarde. Con
   inotify (`inotify_init1` / `inotify_add_watch` de libc vía `ctypes`) el
   kernel avisa en cuanto un archivo se termina de escribir
-  (`IN_CLOSE_WRITE`), se crea, se mueve o se borra. Las carpetas nuevas se
-  vigilan también.
+  (`IN_CLOSE_WRITE`), se crea, se mueve o se borra.
 - **Umbral: ≥ 7,5 y subida ≥ 1,0.** El texto estaba en ~4,5 y lo cifrado en
   ~7,97: los dos umbrales separan con margen. Exigir la subida evita alertar
   por un `.zip` reescrito (7,99 → 7,99).
-- **Muestra de 64 KB, mínimo 1 KB.** Para ver si algo parece aleatorio basta
-  el principio del archivo, y leer solo eso es rápido. Con menos de 1 KB la
-  cifra no es fiable y no se mide.
-- **Archivo sustituido.** El ransomware no reescribe `a.txt`: crea
-  `a.txt.locked` y borra `a.txt`. El archivo nuevo no tiene referencia, así
-  que se busca un archivo **borrado hace poco en la misma carpeta** cuyo
-  nombre sea el principio del nuevo (o tenga la misma base) y se compara con
-  su entropía. Los archivos nuevos se juzgan **1 segundo después**, cuando el
-  original ya se ha borrado; los temporales que desaparecen antes ni se miran.
-- **Archivo nuevo** sin pareja: alerta si su entropía es alta y su extensión
-  no es de un formato comprimido por naturaleza (`.zip`, `.jpg`, `.mp4`,
-  `.pdf`...).
-- **Carpeta renombrada** (`mv fotos fotos_2024`): sus archivos conservan la
-  referencia (se emparejan las dos mitades del renombrado con la *cookie* que
-  da inotify) y no salen como "archivos nuevos". Si la carpeta sale de las
-  rutas vigiladas, se dejan de vigilar sus subcarpetas.
+- **Muestra de 64 KB.** Para ver si algo parece aleatorio basta el principio
+  del archivo (es lo que hacía nuestra función `entropia`), y leer solo eso es
+  rápido.
 
-### Comprobación
+### ¿Trabajo normal sin alertas, cifrado con alertas?
 
 Se empieza con datos y log limpios, y se vigila la carpeta de documentos:
 
@@ -280,10 +287,10 @@ $ /opt/irondome/make_data.sh
 /home/user/documents recreated: 20 files.
 $ rm -f /var/log/irondome/irondome.log
 $ irondome /home/user/documents
-irondome started (pid 97), alerts in /var/log/irondome/irondome.log
+irondome started (pid 6070), alerts in /var/log/irondome/irondome.log
 $ sleep 1; cat /var/log/irondome/irondome.log
-2026-12-12 12:54:50 INFO  started (pid 97), watching: /home/user/documents
-2026-12-12 12:54:50 INFO  entropy of 20 file(s) recorded
+2026-12-13 20:05:42 INFO  started (pid 6070), watching: /home/user/documents
+2026-12-13 20:05:42 INFO  entropy of 20 file(s) recorded
 ```
 
 **Trabajo normal: no debe alertar.** Editar un texto, copiar un CSV, guardar
@@ -298,23 +305,206 @@ $ sleep 3; grep -c ALERT /var/log/irondome/irondome.log
 0
 ```
 
-**Cifrado: debe alertar.** Los tres casos: archivo reescrito, copia cifrada
-más original borrado, y archivo nuevo aleatorio sin extensión conocida:
+Dos matices que ya salen aquí. `budget_copia.csv` y `vacaciones.zip` son
+archivos **nuevos**: no tienen referencia. Para ellos no hay "antes", así que
+se alerta si su entropía es alta **y** su extensión no es de un formato
+comprimido por naturaleza (`.zip`, `.jpg`, `.mp4`, `.pdf`...). Y el archivo
+reescrito (`report_1.txt`, con la línea añadida) se vuelve a medir y su
+referencia se actualiza.
+
+**Cifrado: debe alertar.** Un archivo reescrito con ruido, y un archivo nuevo
+aleatorio sin extensión conocida:
 
 ```
+$ head -c 8000 /dev/urandom > report_1.txt
+$ head -c 6000 /dev/urandom > datos
+$ sleep 3; grep ALERT /var/log/irondome/irondome.log
+2026-12-13 20:05:46 ALERT [entropy] /home/user/documents/report_1.txt: entropy 4.47 -> 7.98 bits/byte, the content now looks encrypted
+2026-12-13 20:05:48 ALERT [entropy] new file /home/user/documents/datos: entropy 7.97 bits/byte, looks encrypted
+```
+
+`report_1.txt` sale de 4,47 y no de 4,46 por la línea añadida antes. Pero el
+ataque de la sección 2 no hace esto: no reescribe `report_1.txt`, crea
+`report_1.txt.locked` y borra el original.
+
+### ¿Y si el ransomware crea una copia cifrada y borra el original?
+
+El nuevo `.locked` no tiene referencia. Lo probamos con una copia de
+laboratorio en la que `replaced()` (la búsqueda de "qué archivo borrado
+sustituye este") devuelve siempre nada: es el diseño anterior, solo con
+referencias de archivos existentes. Cifrado con `.locked` y con `.enc` (otra
+extensión que un ransomware podría usar):
+
+```
+$ irondome --stop; /opt/irondome/make_data.sh
+$ python3 /tmp/ird_sinpar /home/user/documents
+$ cd /home/user/documents
+$ openssl enc -aes-256-cbc -pbkdf2 -pass pass:x -in report_2.txt -out report_2.txt.locked && rm report_2.txt
+$ openssl enc -aes-256-cbc -pbkdf2 -pass pass:x -in report_3.txt -out report_3.txt.enc && rm report_3.txt
+$ sleep 3; grep ALERT /var/log/irondome/irondome.log
+2026-12-13 19:31:45 ALERT [entropy] new file /home/user/documents/report_2.txt.locked: entropy 7.97 bits/byte, looks encrypted
+```
+
+Dos fallos. La alerta de `.locked` dice solo "archivo nuevo", sin el salto
+4,46 → 7,97, que es lo que de verdad cuenta. Y `report_3.txt.enc` **no
+alerta**: `.enc` está entre las extensiones "comprimidas por naturaleza" (como
+`.gpg`), así que como archivo nuevo se perdona. Un ransomware que escoja esa
+extensión pasaría desapercibido, y cifrar a otra extensión y borrar el
+original es justo lo que hace un ransomware.
+
+**Decisión**: un archivo nuevo se compara con su **original**. Si había un
+archivo **borrado hace poco en la misma carpeta** cuyo nombre es el principio
+del nuevo (`report_3.txt` → `report_3.txt.enc`; también si solo comparten la
+base, `notes.txt` → `notes.locked`), el nuevo hereda su entropía anterior. Se
+guardan unos segundos los archivos borrados con su entropía. Lo mismo, con el
+programa de verdad:
+
+```
+$ irondome --stop; /opt/irondome/make_data.sh
+$ irondome /home/user/documents
+$ cd /home/user/documents
+$ openssl enc -aes-256-cbc -pbkdf2 -pass pass:x -in report_2.txt -out report_2.txt.locked && rm report_2.txt
+$ openssl enc -aes-256-cbc -pbkdf2 -pass pass:x -in report_3.txt -out report_3.txt.enc && rm report_3.txt
+$ sleep 3; grep ALERT /var/log/irondome/irondome.log
+2026-12-13 19:31:57 ALERT [entropy] /home/user/documents/report_2.txt -> report_2.txt.locked: entropy 4.46 -> 7.97 bits/byte, the content now looks encrypted
+2026-12-13 19:31:57 ALERT [entropy] /home/user/documents/report_3.txt -> report_3.txt.enc: entropy 4.46 -> 7.96 bits/byte, the content now looks encrypted
+```
+
+### ¿Y si el original se borra *después* de que llegue el aviso del nuevo?
+
+El orden de los sucesos importa. `IN_CLOSE_WRITE` del `.locked` llega cuando
+`openssl` termina; el `rm` del original llega después. Si miramos el archivo
+nuevo **en cuanto** llega su aviso, el original quizá aún no se ha borrado y
+no hay pareja. Probamos con otra copia de laboratorio, la que mira el archivo
+nuevo sin esperar (espera 0 s en vez de 1 s), contra un ransomware algo más
+lento (medio segundo entre cifrar y borrar), con `.enc`:
+
+```
+$ python3 /tmp/ird_nodelay /home/user/documents
+$ cd /home/user/documents
+$ for i in 1 2 3 4; do openssl enc -aes-256-cbc -pbkdf2 -pass pass:x -in report_$i.txt -out report_$i.txt.enc; sleep 0.5; rm report_$i.txt; done
+$ sleep 3; grep ALERT /var/log/irondome/irondome.log
+2026-12-13 19:32:01 ALERT [entropy] /home/user/documents/report_1.txt -> report_1.txt.enc: entropy 4.46 -> 7.97 bits/byte, the content now looks encrypted
+2026-12-13 19:32:02 ALERT [entropy] /home/user/documents/report_3.txt -> report_3.txt.enc: entropy 4.46 -> 7.98 bits/byte, the content now looks encrypted
+```
+
+Cuatro archivos cifrados, dos alertas: los otros dos se miraron antes de que
+su original desapareciera, y como `.enc` se perdona, se perdieron. **Decisión**:
+los archivos nuevos se juzgan **1 segundo después** de aparecer. Con el
+programa de verdad y el mismo bucle:
+
+```
+$ irondome /home/user/documents
+$ for i in 1 2 3 4; do openssl enc ... -out report_$i.txt.enc; sleep 0.5; rm report_$i.txt; done
+$ sleep 3; grep ALERT /var/log/irondome/irondome.log
+2026-12-13 19:32:09 ALERT [entropy] /home/user/documents/report_1.txt -> report_1.txt.enc: entropy 4.46 -> 7.97 bits/byte, the content now looks encrypted
+2026-12-13 19:32:09 ALERT [entropy] /home/user/documents/report_2.txt -> report_2.txt.enc: entropy 4.46 -> 7.97 bits/byte, the content now looks encrypted
+2026-12-13 19:32:10 ALERT [entropy] /home/user/documents/report_3.txt -> report_3.txt.enc: entropy 4.46 -> 7.97 bits/byte, the content now looks encrypted
+2026-12-13 19:32:10 ALERT [entropy] /home/user/documents/report_4.txt -> report_4.txt.enc: entropy 4.46 -> 7.97 bits/byte, the content now looks encrypted
+```
+
+Las cuatro. (La espera tiene un coste: un ransomware que tarde más de un
+segundo en borrar cada original volvería a perderse. Es un límite del diseño,
+no uno que hayamos medido.)
+
+### ¿Y los archivos temporales que aparecen y desaparecen?
+
+Muchos programas crean un archivo, lo escriben y lo borran enseguida. Si el
+detector los mirara al instante, cualquier temporal con contenido aleatorio
+sería una falsa alarma. Probamos con la copia sin espera y con el programa,
+creando cuatro temporales de 6 KB aleatorios que se borran a los 0,3 s:
+
+```
+$ for i in 1 2 3 4; do head -c 6000 /dev/urandom > tmp_$i; sleep 0.3; rm tmp_$i; done
+$ sleep 3; grep ALERT /var/log/irondome/irondome.log        # copia sin espera
+2026-12-13 20:03:54 ALERT [entropy] new file /home/user/documents/tmp_1: entropy 7.96 bits/byte, looks encrypted
+2026-12-13 20:03:56 ALERT [entropy] new file /home/user/documents/tmp_4: entropy 7.97 bits/byte, looks encrypted
+$ sleep 3; grep -c ALERT /var/log/irondome/irondome.log     # programa de verdad
+0
+```
+
+La espera de 1 s resuelve también esto: un archivo borrado antes de ser
+juzgado ni se mira.
+
+### ¿Y si se renombra una carpeta?
+
+`mv archive archivo_2024`. El kernel cuenta un renombrado como "desaparece
+una carpeta" y "aparece otra"; los archivos de dentro parecen nuevos. Con una
+copia de laboratorio que no relaciona las dos mitades del renombrado:
+
+```
+$ python3 /tmp/ird_norename /home/user/documents
+$ mv archive archivo_2024; sleep 3; grep ALERT /var/log/irondome/irondome.log
+2026-12-13 19:32:21 ALERT [entropy] new file /home/user/documents/archivo_2024/keys.bin: entropy 7.99 bits/byte, looks encrypted
+```
+
+Falsa alarma: `keys.bin` ya era aleatorio, y como "archivo nuevo" no tiene
+referencia ni extensión de comprimido. **Decisión**: las dos mitades del
+renombrado se emparejan con la *cookie* que da inotify, y los archivos
+conservan su entropía anterior. Con el programa de verdad:
+
+```
+$ irondome /home/user/documents
+$ mv archive archivo_2024; sleep 3; grep -c ALERT /var/log/irondome/irondome.log
+0
+```
+
+Y las carpetas **nuevas** se vigilan también (de lo contrario, un ransomware
+que cree una carpeta y escriba dentro pasaría de largo; `make test` lo
+comprueba).
+
+¿Y una carpeta que **sale** de las rutas vigiladas? Se dejan de vigilar sus
+subcarpetas:
+
+```
+$ mv projects /tmp/projects; sleep 1
+$ head -c 6000 /dev/urandom > /tmp/projects/datos; sleep 3
+$ grep -c ALERT /var/log/irondome/irondome.log
+0
+```
+
+Es lo esperado: lo que está fuera de las rutas pedidas no es asunto del
+demonio.
+
+### Y un detalle más: ¿cuánto mide un archivo para fiarse?
+
+Con muy pocos bytes, la entropía no es fiable. 500 bytes aleatorios:
+
+```
+$ head -c 500 /dev/urandom > pequeno       # entropía medida: 7.57
+$ sleep 3; grep -c ALERT /var/log/irondome/irondome.log
+0
+```
+
+Ni 8 (por poca muestra) ni alerta: no se mide por debajo de 1 KB.
+
+### Repetimos la prueba completa
+
+Con las tres piezas juntas (referencia, pareja con el original borrado,
+espera de 1 s), desde cero:
+
+```
+$ /opt/irondome/make_data.sh; rm -f /var/log/irondome/irondome.log
+$ irondome /home/user/documents
+$ cd /home/user/documents
+$ echo "una línea más" >> report_1.txt
+$ cp budget.csv budget_copia.csv
+$ head -c 30000 /dev/urandom > vacaciones.zip
+$ sleep 3; grep -c ALERT /var/log/irondome/irondome.log
+0
 $ head -c 8000 /dev/urandom > report_1.txt
 $ openssl enc -aes-256-cbc -pbkdf2 -pass pass:x -in report_2.txt -out report_2.txt.locked && rm report_2.txt
 $ head -c 6000 /dev/urandom > datos
 $ sleep 3; grep ALERT /var/log/irondome/irondome.log
-2026-12-12 12:54:54 ALERT [entropy] /home/user/documents/report_1.txt: entropy 4.47 -> 7.98 bits/byte, the content now looks encrypted
-2026-12-12 12:54:56 ALERT [entropy] /home/user/documents/report_2.txt -> report_2.txt.locked: entropy 4.46 -> 7.97 bits/byte, the content now looks encrypted
-2026-12-12 12:54:56 ALERT [entropy] new file /home/user/documents/datos: entropy 7.97 bits/byte, looks encrypted
+2026-12-13 20:03:09 ALERT [entropy] /home/user/documents/report_1.txt: entropy 4.47 -> 7.98 bits/byte, the content now looks encrypted
+2026-12-13 20:03:11 ALERT [entropy] /home/user/documents/report_2.txt -> report_2.txt.locked: entropy 4.46 -> 7.96 bits/byte, the content now looks encrypted
+2026-12-13 20:03:11 ALERT [entropy] new file /home/user/documents/datos: entropy 7.96 bits/byte, looks encrypted
 ```
 
-`report_1.txt` sale de 4,47 y no de 4,46: la línea añadida antes ya actualizó
-su referencia (un archivo reescrito sin alerta también se vuelve a medir).
+Ninguna alerta con el trabajo normal y tres con el cifrado, una por cada
+forma de cifrar. El demonio sigue en marcha para la sección siguiente.
 
-## 5. Muchos a la vez: la alerta `[ransomware]`
+## 5. ¿Y si cifra muchos archivos a la vez?
 
 Una alerta de entropía suelta puede ser un usuario cifrando un archivo a
 propósito. Lo que hace un ransomware es **recorrer carpetas enteras**. De ahí
@@ -326,7 +516,7 @@ el demonio de la sección 4):
 ```
 $ /opt/irondome/ransomware.sh /home/user/documents
 $ sleep 3; grep '\[ransomware\]' /var/log/irondome/irondome.log
-2026-12-12 12:55:00 ALERT [ransomware] 5 files look encrypted in less than 10 s: possible ransomware activity
+2026-12-13 20:03:14 ALERT [ransomware] 5 files look encrypted in less than 10 s: possible ransomware activity
 $ grep -c '\[entropy\]' /var/log/irondome/irondome.log
 19
 $ grep -E '\[(crypto|disk-read)\]' /var/log/irondome/irondome.log
@@ -337,39 +527,36 @@ De las 19 alertas de entropía, 3 son de la sección 4 y 16 de este ataque. Ha
 cifrado 22 archivos: los 6 que no alertan son los que **ya eran aleatorios**
 (`photo.jpg`, `backup.zip`, `keys.bin`, `vacaciones.zip`, `datos` y el
 `report_1.txt` ya reescrito). Es el límite visto en la sección 2. La alerta
-`[ransomware]` sale una sola vez: no se repite en 30 s (ver sección 8).
+`[ransomware]` sale una sola vez en este ataque (`grep -c` da 1).
 
 La última línea vacía también enseña algo: este ataque **no** ha disparado
 ni `[crypto]` ni `[disk-read]`. Cada `openssl` cifra un archivo de 6 KB y
 termina en milisegundos, y los archivos acaban de escribirse (están en la
-caché). Contra este ransomware, la única señal es la entropía; contra otros,
-serán las de las secciones siguientes. Por eso son tres.
+caché). Contra este ransomware, la única señal es la entropía. Para otros
+ransomware, que lean mucho o cifren sin parar, hacen falta las señales del
+proceso (sección 3): es lo que construimos ahora.
 
-## 6. Detectores 2 y 3: criptografía y disco
+## 6. ¿Alerta si un proceso cifra o lee el disco sin parar?
 
-### Las decisiones
+Las hipótesis 2 y 3 hablan de procesos, no de archivos. Hace falta mirar
+**todos** los procesos cada segundo: se lee `/proc/<pid>/stat` (CPU,
+`utime + stime`) y `/proc/<pid>/io` (`read_bytes`) y se calcula, para cada
+uno, lo gastado en el último segundo. Cada proceso se identifica por
+`(PID, hora de inicio)`: un PID puede reutilizarse (precaución, no
+observado), y la hora de inicio evita mezclar los datos de dos procesos
+distintos.
 
-Cada segundo se lee `/proc/<pid>/stat` y `/proc/<pid>/io` de **todos** los
-procesos y se calcula, para cada uno, la CPU (`utime + stime`) y el
-`read_bytes` del último segundo.
+Con eso, las reglas salen de la sección 3:
 
-- **Media de 3 segundos.** Un pico de un instante es normal (arrancar un
-  programa, abrir un archivo grande); se alerta si la **media** de los
-  últimos 3 s supera el límite.
 - **`[crypto]`**: CPU ≥ 50 % de un núcleo (`--cpu-limit`) **y** el nombre es
   una herramienta conocida (`openssl`, `gpg`, `ccrypt`, `7z`,
   `cryptsetup`...) **o** `/proc/<pid>/maps` contiene una librería
   criptográfica (`libcrypto`, `libsodium`, `libgcrypt`, `libnettle`,
   `libgnutls`, `libmbedcrypto`...). Es la hipótesis 2 tal cual.
 - **`[disk-read]`**: ≥ 50 MB/s de `read_bytes` (`--read-limit`). `read_bytes`
-  y no `rchar`, por la sección 3.
-- **Hijos recogidos.** Si un hijo de un proceso acaba de morir, ese segundo
-  de lectura no cuenta para el padre (la herencia de contadores de la sección
-  3). Sin esto, el shell parecía leer miles de MB/s.
-- **PID reutilizados.** Cada proceso se identifica por `(PID, hora de
-  inicio)`: si un PID se reutiliza, los datos no se mezclan.
+  y no `rchar`, por la caché de la sección 3.
 
-### Comprobación: criptografía
+### ¿Alerta la criptografía, y solo la criptografía?
 
 Dos procesos que cifran o resumen (deben alertar) y dos que solo gastan CPU
 (no deben):
@@ -391,14 +578,14 @@ Python, nada.
 Pero dos programas de **un solo hilo** usando "más del 100 %" de un núcleo
 es imposible. Venía de dos imprecisiones de la medida:
 
-- **El intervalo.** Se dividía por el tiempo entre dos `scan()`, medido una
+- **El intervalo.** Se dividía por el tiempo entre dos vueltas, medido una
   vez al empezar a recorrer `/proc`. Pero recorrer cientos de procesos lleva
   su tiempo: cada proceso se lee en un momento algo distinto, y su intervalo
   real no es exactamente el de la vuelta.
 - **Los ticks.** `utime + stime` cuentan en ticks enteros (`SC_CLK_TCK`,
   100 por segundo): en 1 s, un tick de más ya es un 101 %.
 
-El arreglo, en `ProcessMonitor.scan()`:
+El arreglo:
 
 - Cada proceso guarda la hora (`time.monotonic()`) **de su propia lectura**,
   y su CPU se divide por el tiempo transcurrido desde su lectura anterior.
@@ -418,7 +605,24 @@ $ grep '\[crypto\]' /var/log/irondome/irondome.log
 Limitación: un ransomware que implemente AES a mano, sin librerías, solo se
 vería por las otras alertas.
 
-### Comprobación: disco
+### ¿Debe alertar un pico de un segundo?
+
+Arrancar un programa o abrir un archivo grande gasta CPU un instante, y eso
+es normal. Un `openssl` que dure 2 s frente a uno que dure 6 s:
+
+```
+$ timeout 2 openssl enc -aes-256-ctr -pbkdf2 -pass pass:x -in /dev/zero -out /dev/null
+$ sleep 3; grep -c '\[crypto\]' /var/log/irondome/irondome.log
+0
+$ timeout 6 openssl enc -aes-256-ctr -pbkdf2 -pass pass:x -in /dev/zero -out /dev/null
+$ sleep 1; grep '\[crypto\]' /var/log/irondome/irondome.log
+2026-12-13 20:03:31 ALERT [crypto] pid 5254 (openssl): openssl enc -aes-256-ctr -pbkdf2 -pass pass:x -in /dev/zero -out /dev/null crypto tool at 100% CPU for 3 s: intensive cryptographic activity
+```
+
+El de 2 s no alerta, el de 6 s sí: se juzga la **media de los últimos 3
+segundos**, no un instante.
+
+### ¿Alerta la lectura de disco, y solo la del disco?
 
 Para que la media de 3 s supere el límite hace falta **un mismo proceso**
 leyendo del disco durante varios segundos. Lo hace
@@ -430,10 +634,40 @@ creado en la sección 3:
 $ python3 /opt/irondome/disk_reader.py /data/big 7 direct
 $ python3 /opt/irondome/disk_reader.py /data/big 7 cached
 $ grep '\[disk-read\]' /var/log/irondome/irondome.log
-2026-12-12 12:55:38 ALERT [disk-read] pid 172 (python3): python3 /opt/irondome/disk_reader.py /data/big 7 direct reads 1806 MB/s from disk for 3 s (limit 50 MB/s)
+2026-12-13 20:03:38 ALERT [disk-read] pid 5258 (python3): python3 /opt/irondome/disk_reader.py /data/big 7 direct reads 1534 MB/s from disk for 3 s (limit 50 MB/s)
 ```
 
 La lectura directa alerta; la misma lectura servida desde la caché, no.
+
+### ¿Y un shell que lanza un lector?
+
+En la sección 3 vimos que, al recoger a un hijo, el padre hereda sus
+contadores. Ahora hay un detector que mira cada segundo; vemos qué pasa con
+un shell que vive unos segundos y lanza un `dd` de 200 MB con `O_DIRECT`
+(lo hace el hijo, el shell no lee nada). Primero con una copia de
+laboratorio que no descarta esa herencia:
+
+```
+$ python3 /tmp/ird_noreap /tmp
+$ bash -c 'sleep 1; dd if=/data/big of=/dev/null bs=1M iflag=direct status=none; sleep 4; true'
+$ sleep 1; grep ALERT /var/log/irondome/irondome.log
+2026-12-13 19:33:40 ALERT [disk-read] pid 400 (bash): bash -c sleep 1; dd if=/data/big of=/dev/null bs=1M iflag=direct status=none; sleep 4; true reads 67 MB/s from disk for 3 s (limit 50 MB/s)
+```
+
+Falsa alarma: el shell "lee" 67 MB/s (200 MB repartidos en la ventana de 3
+s). El que leyó fue el `dd`, que ya murió. **Decisión**: si un hijo de un
+proceso acaba de morir, ese segundo de lectura **no cuenta** para el padre.
+Con el programa de verdad, la misma orden:
+
+```
+$ irondome /tmp
+$ bash -c 'sleep 1; dd if=/data/big of=/dev/null bs=1M iflag=direct status=none; sleep 4; true'
+$ sleep 1; grep -c ALERT /var/log/irondome/irondome.log
+0
+```
+
+(Mientras el `dd` está vivo y leyendo, sí cuenta y sí alerta: es el caso de
+`disk_reader.py`.)
 
 ---
 
@@ -471,7 +705,10 @@ pertenece a su sesión; si se cierra la terminal, muere. La solución clásica:
    huérfano: **lo adopta el PID 1**.
 4. `chdir("/")` (no bloquear el desmontaje de ningún disco), `umask`, y
    stdin/stdout/stderr a `/dev/null`.
-5. `prctl(PR_SET_NAME)`: aparece como `irondome` en `ps`, no como `python3`.
+5. `prctl(PR_SET_NAME)`: el nombre del proceso (`comm`) pasa a ser `irondome`
+   en `ps`, no `python3`. (La línea de órdenes completa, `args`, sigue siendo
+   `python3 /usr/local/bin/irondome ...`: es lo que enseña `make status` más
+   abajo.)
 
 Se comprueba con el demonio que sigue en marcha:
 
@@ -520,8 +757,7 @@ sleep sigue vivo
 $ kill $!; rm -f /run/irondome.pid
 ```
 
-`SIGTERM`/`SIGINT` terminan limpiamente y borran el archivo de PID. El hijo
-que hace las copias (sección 9) cierra su copia del cerrojo, por lo mismo.
+`SIGTERM`/`SIGINT` terminan limpiamente y borran el archivo de PID.
 
 ### Rutas, y la ruta por defecto
 
@@ -578,6 +814,10 @@ VmHWM:	   14356 kB
 Max address space         104857600            104857600            bytes
 ```
 
+(La columna `COMMAND` de `make status` es `args`, la línea de órdenes entera:
+por eso sale `python3 /usr/local/bin/irondome`, mientras que `ps -o comm`
+enseña `irondome`.)
+
 Unos 14 MB en uso, techo de 104857600 bytes (100 MB). Un techo no basta: si
 se llega a él, el programa recibe `MemoryError`. Por eso, además (en el
 código, no provocado aquí):
@@ -625,17 +865,18 @@ pueda tocar.
 `~/backup/AAAAMMDD-HHMMSS/`. `~` es el HOME de quien lanza el programa (con
 `sudo`, el del usuario real); aquí, root, así que `/root/backup`.
 
+Tres ideas, y luego las comprobamos:
+
 - **Incremental con enlaces duros** (como `rsync --link-dest` o Time
   Machine): si un archivo tiene el mismo tamaño y fecha que en la instantánea
   anterior, no se copia: se crea un **enlace duro** al mismo inodo. Cada
   instantánea parece completa, pero solo ocupa lo que ha cambiado.
-- Se escribe en `<fecha>.partial` y se renombra al terminar: nunca queda una
-  copia a medias con nombre de buena (si se interrumpe, el `.partial` se borra
-  en la siguiente). `latest` apunta a la última. Se guardan las 20 últimas.
-- Se hace en un **proceso hijo**: la vigilancia no se para mientras copia, y
-  sus lecturas no cuentan como abuso de disco. La carpeta `backup` se excluye
-  de la vigilancia y de las copias.
-- `~/backup` es de root (modo 700) y las copias conservan el dueño del
+- **En un proceso hijo**: la vigilancia no se para mientras copia. (El hijo
+  cierra su copia del cerrojo del archivo de PID: el cerrojo significa "el
+  demonio está vivo", y el hijo no es el demonio.) Su lectura masiva no debe
+  contar como abuso de disco, y la carpeta `backup` se excluye de la
+  vigilancia y de las copias.
+- **`~/backup` es de root (modo 700)** y las copias conservan el dueño del
   original: un ransomware que corra como el usuario no puede cifrarlas.
 
 ```
@@ -665,12 +906,85 @@ irondome stopped
 bytes más). `notes.md` cambió: inodo nuevo. Según el momento en que se mire
 puede haber una tercera instantánea (`0 file(s) copied`).
 
+### ¿Y si se interrumpe una copia a medias?
+
+Cada copia se escribe en `<fecha>.partial` y se renombra al terminar: nunca
+queda una copia a medias con nombre de buena. Para verlo hay que cogerla a
+medias: se lanza el demonio con el archivo de 1 GB, se **pausa** al hijo
+(`kill -STOP`) cuando ya ha creado su `.partial`, y se para el demonio:
+
+```
+$ head -c 1G /dev/zero > /home/user/documents/disk.img
+$ rm -rf /root/backup /var/log/irondome/irondome.log
+$ irondome --backup-interval 5 /home/user/documents
+$ P=$(cat /run/irondome.pid); for i in $(seq 500); do B=$(pgrep -P $P) && break; sleep 0.01; done
+$ kill -STOP $B; ls -l /root/backup; kill -TERM $P; sleep 1.5; kill -CONT $B
+total 4
+drwxr-x--- 3 root root 4096 Dec 13 19:34 20261213-193438.partial
+$ tail -2 /var/log/irondome/irondome.log
+2026-12-13 19:34:40 INFO  backup in progress interrupted
+2026-12-13 19:34:40 INFO  stopped
+$ ls /root/backup
+20261213-193438.partial
+```
+
+Solo queda el `.partial`. Al arrancar el demonio de nuevo se borra con la
+copia siguiente: es lo que se ve en el listado de la prueba de 1 GB que
+sigue, donde ya no hay ninguno.
+
+### ¿Una copia grande cuenta como abuso de disco?
+
+El hijo que copia lee mucho. Con el archivo de 1 GB de la prueba anterior
+(`disk.img`, de ceros, solo para que la copia sea grande), dejamos que se
+hagan tres instantáneas seguidas:
+
+```
+$ irondome --backup-interval 5 /home/user/documents
+$ sleep 12; ls -l /root/backup
+drwxr-x--- 3 root root 4096 Dec 13 19:34 20261213-193444
+drwxr-x--- 3 root root 4096 Dec 13 19:34 20261213-193449
+drwxr-x--- 3 root root 4096 Dec 13 19:34 20261213-193455
+lrwxrwxrwx 1 root root   15 Dec 13 19:34 latest -> 20261213-193455
+$ grep -c disk-read /var/log/irondome/irondome.log
+0
+$ ls -i /root/backup/2*/home/user/documents/disk.img; du -sh /root/backup
+71507 /root/backup/20261213-193444/home/user/documents/disk.img
+71507 /root/backup/20261213-193449/home/user/documents/disk.img
+71507 /root/backup/20261213-193455/home/user/documents/disk.img
+1.1G	/root/backup
+$ irondome --stop; rm -f /home/user/documents/disk.img
+```
+
+Sin alerta `[disk-read]` (el demonio ignora el PID del hijo), y tres
+instantáneas de 1 GB ocupan 1,1 GB: el mismo inodo en las tres. (Con esos
+ceros recién escritos, la lectura probablemente salga de la caché. Que la
+copia no cuenta aunque fuera disco es la razón de ignorar al hijo, y `make
+test` también lo comprueba; no hemos medido aquí una copia fría.)
+
+### ¿Cuántas instantáneas se guardan?
+
+Con un intervalo de 5 s se acumulan rápido. Se guardan las 20 últimas.
+Dejamos el demonio con copias cada 5 s durante unos 2 minutos:
+
+```
+$ irondome --backup-interval 5 /home/user/documents
+$ sleep 125; ls /root/backup | grep -vc latest
+20
+$ ls /root/backup | head -3
+20261213-193516
+20261213-193521
+20261213-193528
+```
+
+Veinte instantáneas (la entrada que falta en el recuento es el enlace
+`latest`), y la más antigua ya no es la primera que se hizo. Después de ~24
+copias, quedan 20.
+
 ### Parar el demonio con las copias activas
 
 Al parar, si hay una copia a medias, el demonio la termina (`SIGTERM` al hijo)
-y lo anota; su `.partial` se borra en la siguiente. La primera versión lo
-decidía mirando solo si `backup_pid` tenía valor. Parando medio segundo antes
-de que tocara la segunda copia:
+y lo anota. La primera versión lo decidía mirando solo si `backup_pid` tenía
+valor. Parando medio segundo antes de que tocara la segunda copia:
 
 ```
 $ irondome --backup-interval 5 /home/user/documents
@@ -718,9 +1032,8 @@ $ tail -4 /var/log/irondome/irondome.log
 2026-12-12 13:49:57 INFO  stopped
 ```
 
-Una copia de verdad a medias se sigue anotando: `make test` pausa el hijo
-(`kill -STOP`) mientras copia 1 GB, para el demonio y comprueba que sale
-`backup in progress interrupted` y que solo queda el `.partial`.
+Una copia de verdad a medias se sigue anotando: es el caso de arriba, el de
+`kill -STOP`, que `make test` repite en automático.
 
 > **¿Protege de un ransomware?** De uno que cifre los archivos del usuario,
 > sí: las instantáneas antiguas son otros inodos y no se tocan. De uno con
@@ -729,7 +1042,33 @@ Una copia de verdad a medias se sigue anotando: `make test` pausa el hijo
 
 ---
 
-## Cómo se ha comprobado todo (`make test`)
+## Epílogo
+
+### El programa por partes
+
+| Parte | Qué hace | La pregunta de la que salió |
+|---|---|---|
+| Entropía | inotify + referencia + pareja con el original borrado + espera de 1 s | ¿Se cifra un archivo vigilado? (4) |
+| Ráfaga | 5 alertas de entropía en 10 s = `[ransomware]` | ¿Y muchos a la vez? (5) |
+| Procesos | `/proc` cada segundo: CPU + librería, `read_bytes`, media de 3 s | ¿Cifra o lee un proceso sin parar? (6) |
+| Demonio | doble fork, `flock`, `SIGHUP` ignorado, `RLIMIT_AS` | ¿Cómo corre sin terminal y sin caerse? (7) |
+| Log | tope de 30 s por alerta, línea única y imprimible | Disco lleno e inyección de líneas (8) |
+| Copias | instantáneas con enlaces duros, `.partial`, hijo aparte | ¿Y si el daño ya está hecho? (9) |
+
+### Precauciones que no hemos observado
+
+Por no provocarlas aquí, quedan como precaución (están en el programa, sin
+una salida que las demuestre en esta guía):
+
+- **PID reutilizados.** Cada proceso se identifica por `(PID, hora de
+  inicio)`: así, si un PID se reutiliza, los datos de dos procesos no se
+  mezclan.
+- **Límite de `inotify`.** Con más vigilancias que `max_user_watches`, se
+  registra un error y se sigue.
+- **Memoria.** El recorte de entropías guardadas cuando el RSS pasa del 80 %
+  del límite, y el tope de 50.000 archivos.
+
+### Cómo se ha comprobado todo (`make test`)
 
 `tools/test.sh` repite de forma automática lo de esta guía, cada caso con su
 contraparte que **no** debe alertar. Se lanza desde el host (tarda unos 2
@@ -762,9 +1101,26 @@ docker exec irondome /opt/irondome/test.sh
   PASS  reads served from the cache: not disk
   PASS  a newline in a command line cannot fake a log line
 == robustness
-  ...
+  PASS  SIGHUP does not stop it
+  PASS  a watched folder removed: still running
+  PASS  no unexpected error logged
+  PASS  memory used under 100 MB
+  PASS  --stop stops it
+  PASS    ...pid file removed
+  PASS    ...stop logged
+  PASS  --stop with a stale pid file kills nothing
+== default path
+  PASS  without arguments it watches /home
+  PASS  SIGTERM stops it cleanly
 == bonus: incremental backups
-  ...
+  PASS  first backup in ~/backup
+  PASS  second backup: only changes copied
+  PASS  unchanged file: same inode (hard link)
+  PASS  changed file: a new copy
+  PASS    ...with the new content
+  PASS  copies keep the owner of the original
+  PASS  an interrupted backup is cleaned up
+  PASS  latest points to the newest backup
   PASS  the backups raised no disk-read alert
   PASS  stopped when a backup is due
   PASS    ...no backup reported as 'interrupted'
@@ -789,7 +1145,7 @@ sin falso "interrupted", parada con una copia de verdad a medias).
 Al terminar: `make down` para el contenedor; `make clean` borra también la
 imagen y el volumen `/data`.
 
-## Preguntas clave
+### Preguntas clave
 
 | Pregunta | Respuesta corta |
 |---|---|
@@ -797,6 +1153,7 @@ imagen y el volumen `/data`.
 | ¿Qué es la entropía? | Lo impredecible que es un contenido: texto ~4,5, cifrado ~8 bits/byte. |
 | ¿Por qué el cambio y no el valor? | Un `.jpg` o un `.zip` ya están a ~8 sin estar cifrados (sección 2). |
 | ¿Por qué no alertas con un `.zip`? | Un comprimido es aleatorio por naturaleza: esas extensiones se excluyen para archivos nuevos. |
+| ¿Por qué esperar 1 s a un archivo nuevo? | Porque el ransomware borra el original justo después: sin esa espera se pierde la pareja y los temporales dan falsas alarmas (sección 4). |
 | ¿Por qué inotify y no recorrer cada X segundos? | Es instantáneo y no gasta disco: el kernel avisa de cada cambio. |
 | ¿Cómo sabes que es criptografía? | CPU alta + herramienta de cifrado o librería criptográfica en `/proc/<pid>/maps`. |
 | ¿Por qué `read_bytes` y no `rchar`? | `rchar` cuenta caché, tuberías y sockets; `read_bytes` es disco de verdad (sección 3). |
@@ -807,9 +1164,7 @@ imagen y el volumen `/data`.
 | ¿Puede saltárselo un ransomware? | Sí: cifrando despacio, sin librerías, solo el principio de cada archivo, o archivos ya aleatorios. Ninguna defensa es perfecta. |
 | ¿Cómo se usaría en serio? | Como servicio de `systemd`, con alertas enviadas fuera de la máquina y una respuesta automática (parar el proceso). |
 
----
-
-## Para qué sirve en el mundo real
+### Para qué sirve en el mundo real
 
 **Caso de uso.** Es el **lado defensivo** de [Stockholm](../../Stockholm/):
 detectar en un host actividad típica de ransomware (cifrado masivo, archivos

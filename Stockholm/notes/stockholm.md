@@ -4,13 +4,8 @@ Programa: [`stockholm`](../stockholm). Un *ransomware* inofensivo que cifra los
 archivos de `~/infection` con extensiones de WannaCry, les añade `.ft`, y con
 `-r CLAVE` los devuelve a su estado original.
 
-Esta guía no empieza por el esquema de cifrado terminado. Sigue el camino que
-lleva hasta él: qué pide el problema, qué se prueba, qué sale mal y qué
-decisión resuelve cada fallo. La tabla con las partes del programa aparece
-**al final**, como conclusión.
-
 **Dónde se ejecutan los comandos.** Desde la carpeta `Stockholm/` del
-anfitrión se lanzan solo `make`, `make shell`, `make test` y `docker inspect`
+anfitrión se lanzan solo `make`, `make shell`, `make demo`, `make test` y `docker inspect`
 (marcados como *anfitrión*). Todo lo demás se escribe **dentro del
 contenedor**, en la terminal que abre `make shell` (usuario `user`, en
 `/home/user`). `stockholm` no se ejecuta nunca fuera del contenedor.
@@ -49,6 +44,15 @@ con la clave**, sin tocar nada más. Comparado con uno real:
 | Se propaga por la red | Sin red: el contenedor tiene `network_mode: none` |
 | La clave la tiene el atacante | La clave la eliges tú o queda en `~/stockholm.key` |
 | Borra copias de seguridad (*shadow copies*) | Nada fuera de la carpeta |
+
+### Punto de partida
+
+Tenemos el enunciado y Docker. Todavía no sabemos qué extensiones cifraba
+WannaCry, qué algoritmo y qué modo usar para que una clave equivocada no
+estropee nada, ni qué hacer con la clave. Cada capítulo resuelve una de esas
+dudas.
+
+### Levantar el laboratorio
 
 Para trabajar se levanta el laboratorio (*anfitrión*, desde `Stockholm/`):
 
@@ -108,8 +112,8 @@ termina en `.ft`, y dos enlaces simbólicos que apuntan **fuera**
 
 WannaCry lleva dentro del binario la lista de extensiones que cifra. Las
 publicadas en el *factsheet* de la comunidad sobre WannaCrypt0r, extraídas del
-binario, son **178** (Symantec habla de "176 tipos" sin publicar cuáles). Es la
-lista que lleva el programa:
+binario, son **178** (Symantec habla de "176 tipos" sin publicar cuáles).
+Con esa lista en el programa (la constante `WANNACRY_EXTENSIONS`), la contamos:
 
 ```
 $ python3 -c 'import runpy; g = runpy.run_path("/usr/local/bin/stockholm"); print(len(g["WANNACRY_EXTENSIONS"]))'
@@ -127,8 +131,37 @@ certificados (`.key`, `.pem`, `.p12`) y discos de máquinas virtuales (`.vmdk`,
 
 ### Paso 3: los casos dudosos
 
-Una lista no basta: hay que decidir qué es "la extensión". Probando la función
-que lo decide con nombres problemáticos:
+Una lista no basta: hay que decidir qué es "la extensión" de un nombre. Primero
+lo probamos con Python solo, con nombres problemáticos:
+
+```
+$ python3 - <<'PY'
+import os
+for f in ["notes.txt", "BACKUP.ZIP", "foto.tar.gz", "app.py", "Makefile", "already.ft"]:
+    print(f"{f:12} {os.path.splitext(f)[1].lower()!r}")
+print(".TXT" in {".txt"}, ".TXT".lower() in {".txt"})
+PY
+notes.txt    '.txt'
+BACKUP.ZIP   '.zip'
+foto.tar.gz  '.gz'
+app.py       '.py'
+Makefile     ''
+already.ft   '.ft'
+False True
+```
+
+- **Mayúsculas**: sin pasar a minúsculas, `".TXT" in {".txt"}` es `False` y
+  `BACKUP.ZIP` se libraría; con `.lower()` sí entra (WannaCry tenía `.ARC` y
+  `.PAQ` en mayúsculas en su lista).
+- **Varios puntos**: la extensión es lo que va tras el último punto
+  (`os.path.splitext`): `foto.tar.gz` → `.gz`, que está en la lista.
+- **Sin extensión**: `Makefile` → `''`, que no está en la lista.
+- **`.ft` no está en la lista**: un archivo ya cifrado nunca vuelve a ser
+  objetivo. Eso resuelve gratis "si ya tienen `.ft`, no se renombran" y evita
+  `x.ft.ft` (sección 3).
+
+Con esto escribimos `is_target` (extensión en minúsculas dentro de la lista) y
+la probamos con los nombres del paso 1:
 
 ```
 $ python3 - <<'PY'
@@ -145,14 +178,6 @@ image.webp   False
 already.ft   False
 Makefile     False
 ```
-
-- **Mayúsculas**: se compara en minúsculas, así `BACKUP.ZIP` también se cifra
-  (WannaCry tenía `.ARC` y `.PAQ` en mayúsculas en su lista).
-- **Varios puntos**: la extensión es lo que va tras el último punto
-  (`os.path.splitext`): `foto.tar.gz` → `.gz`, que está en la lista.
-- **`.ft` no está en la lista**: un archivo ya cifrado nunca vuelve a ser
-  objetivo. Eso resuelve gratis "si ya tienen `.ft`, no se renombran" y evita
-  `x.ft.ft` (sección 3).
 
 ---
 
@@ -243,17 +268,19 @@ Misma clave, dos sales distintas:
 
 ```
 $ python3 - <<'PY'
-import runpy, time
-g = runpy.run_path("/usr/local/bin/stockholm")
+import time
+from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
+def derive(k, salt):
+    return Scrypt(salt=salt, length=32, n=2 ** 14, r=8, p=1).derive(k.encode())
 k = "evaluation-key-0123456789"
-print(g["derive_key"](k, b"\0" * 16).hex())
-print(g["derive_key"](k, b"\1" * 16).hex())
-t = time.perf_counter(); g["derive_key"](k, b"\0" * 16)
+print(derive(k, b"\0" * 16).hex())
+print(derive(k, b"\1" * 16).hex())
+t = time.perf_counter(); derive(k, b"\0" * 16)
 print(f"{(time.perf_counter() - t) * 1000:.0f} ms")
 PY
 aeab88acfa90761fe6342a78607b56e1ddb096b1d6b6a3f96195f5eb9f597ebb
 d3750842beea707199688b0337a78d24d436211db42032878b4749e50c94e2b1
-39 ms
+36 ms
 ```
 
 (Las dos claves son fijas: misma clave y sal dan siempre lo mismo. Los
@@ -262,7 +289,8 @@ milisegundos cambian según la máquina.)
 - Sal distinta → clave AES distinta: **cada archivo tiene su propia clave
   AES**, aunque el usuario dé una sola.
 - scrypt es **lento y gasta memoria a propósito** (`n=2^14, r=8, p=1`: unos
-  16 MB por cálculo). Una decena de milisegundos no se nota al cifrar, pero
+  16 MB por cálculo). Unas decenas de milisegundos (36 ms aquí; el README dice
+  ~50 ms por archivo, según la máquina) no se notan al cifrar, pero
   hace carísimo probar millones de claves por fuerza bruta.
 
 ### Paso 4: ¿por qué la librería `cryptography`?
@@ -543,14 +571,36 @@ $ cat infection/notes.txt
 Meeting at 10:00. Bring the budget.
 ```
 
-### Cómo se escribe cada archivo
+### ¿Y si falla la escritura?
 
-Lo que garantiza que nunca haya un archivo a medias ni dos copias:
+Hasta aquí los fallos eran de clave. Probamos uno de escritura: quitamos el
+permiso de escritura a `work/`, donde están `disk.iso` y `report.doc`:
+
+```
+$ chmod 555 infection/work
+$ stockholm -k mi-clave-de-prueba-123 2>&1 | grep -v '^encrypted'; echo "exit ${PIPESTATUS[0]}"
+stockholm: infection/work/disk.iso: Permission denied
+stockholm: infection/work/report.doc: Permission denied
+20 file(s) encrypted, 2 error(s).
+exit 1
+$ ls infection/work
+disk.iso
+old
+report.doc
+$ find infection -name '.stockholm_*' | wc -l
+0
+$ chmod 755 infection/work; stockholm -s -r mi-clave-de-prueba-123
+```
+
+Los dos archivos de `work/` dan error y **siguen en claro**, y no queda ningún
+temporal (`work/old/` tiene sus propios permisos y sí se cifra). Las reglas con
+las que escribimos cada archivo:
 
 1. Se escribe el resultado en un **temporal** de la misma carpeta
-   (`.stockholm_…`) y se renombra con `os.replace`, que es atómico: si el
+   (`.stockholm_…`) y se renombra con `os.replace`, que es atómico. Si el
    programa muere a mitad, queda el original intacto y un temporal, nunca un
-   destino cortado.
+   destino cortado. *(Precaución: no hemos provocado una muerte a mitad de
+   escritura; lo garantiza `os.replace`.)*
 2. Antes, se comprueba que el destino **no existe** (paso 3).
 3. Después se **borra el origen**. Si no se puede, se borra el destino: nunca
    quedan juntas la copia en claro y la cifrada.
@@ -559,32 +609,9 @@ Lo que garantiza que nunca haya un archivo a medias ni dos copias:
 
 ## 5. La clave, los errores y el modo silencioso
 
-### Sin `-k`: ¿dónde queda la clave?
-
-El enunciado solo exige la clave para `-r`. Si al cifrar no se da, el
-programa crea una aleatoria de 32 caracteres (`secrets`) y la guarda (la clave
-es distinta cada vez):
-
-```
-$ stockholm | grep -v '^encrypted'
-New key: 38mOwKLUJibIrFtHte7ofIEIbATovgeb (saved in /home/user/stockholm.key)
-22 file(s) encrypted, 0 error(s).
-$ ls -l stockholm.key | cut -c1-10
--rw-------
-```
-
-Permisos 600: solo la lee el usuario. Y si se vuelve a ejecutar sin `-k`,
-**reutiliza** esa clave en vez de crear otra; si no, los archivos de la
-primera pasada quedarían con una clave perdida:
-
-```
-$ stockholm -s -r "$(cat stockholm.key)"
-$ rm stockholm.key
-```
-
 ### Un archivo que no se puede leer
 
-El enunciado exige que no se pare nunca. Un archivo sin permisos:
+El enunciado exige que no se pare nunca. Probamos con un archivo sin permisos:
 
 ```
 $ chmod 000 infection/notes.txt
@@ -599,7 +626,70 @@ Se informa, se sigue con los otros 21, y el código de salida (1) dice que algo
 falló. Ni un *traceback*: cualquier excepción inesperada se convierte en un
 mensaje.
 
+### Sin `-k`: ¿dónde queda la clave?
+
+El enunciado solo exige la clave para `-r`. ¿Qué hacemos si al cifrar no se da?
+La primera idea es crear una aleatoria en cada ejecución. ¿Qué falla? El caso de
+arriba: un archivo sin permisos se queda sin cifrar, arreglamos el permiso y
+volvemos a ejecutar. Si cada pasada inventa su clave, los archivos quedan
+cifrados con **dos claves distintas**. Lo reproducimos con dos `-k`:
+
+```
+$ chmod 000 infection/notes.txt
+$ stockholm -k clave-primera-pasada-AAA 2>&1 | tail -1
+21 file(s) encrypted, 1 error(s).
+$ chmod 644 infection/notes.txt
+$ stockholm -k clave-segunda-pasada-BBB 2>&1 | tail -1
+1 file(s) encrypted, 0 error(s).
+$ stockholm -r clave-primera-pasada-AAA 2>&1 | grep -v '^restored'
+skipped    infection/already.ft: not a file encrypted by stockholm
+stockholm: infection/notes.txt.ft: wrong key, or the file was modified
+21 file(s) restored, 1 skipped, 1 error(s).
+$ stockholm -r clave-segunda-pasada-BBB 2>&1 | grep -v '^restored'
+skipped    infection/already.ft: not a file encrypted by stockholm
+1 file(s) restored, 1 skipped, 0 error(s).
+```
+
+Hay que acordarse de las dos, y si las claves eran aleatorias y no se guardó
+ninguna, esos archivos están perdidos. Decisión: si no se da `-k`, el programa
+crea una aleatoria de 32 caracteres (`secrets`) y la **guarda**, y las
+ejecuciones siguientes sin `-k` **reutilizan** esa (la clave es distinta cada
+vez que se crea):
+
+```
+$ stockholm | grep -v '^encrypted'
+New key: 38mOwKLUJibIrFtHte7ofIEIbATovgeb (saved in /home/user/stockholm.key)
+22 file(s) encrypted, 0 error(s).
+$ ls -l stockholm.key | cut -c1-10
+-rw-------
+```
+
+Permisos 600: solo la lee el usuario. Para dejarlo todo como estaba:
+
+```
+$ stockholm -s -r "$(cat stockholm.key)"
+$ rm stockholm.key
+```
+
 ### La salida se cierra antes de tiempo
+
+¿Qué pasa si quien lee nuestra salida se va antes de que acabemos? Probamos con
+un `print` normal y `head` cortando la tubería:
+
+```
+$ python3 -c 'for i in range(100000): print("encrypted file", i)' | head -2; echo "exit ${PIPESTATUS[0]}"
+encrypted file 0
+encrypted file 1
+Traceback (most recent call last):
+  File "<string>", line 1, in <module>
+BrokenPipeError: [Errno 32] Broken pipe
+exit 1
+```
+
+Un *traceback* y la salida cortada a mitad de trabajo: en stockholm eso
+dejaría archivos sin cifrar y justo lo que el enunciado prohíbe (parar de forma
+inesperada). Así que el programa captura el `BrokenPipeError`, se vuelve
+silencioso y termina los 22:
 
 ```
 $ stockholm -k mi-clave-de-prueba-123 | head -2; echo "exit ${PIPESTATUS[0]}"
@@ -610,10 +700,6 @@ $ find infection -name '*.ft' ! -name already.ft | wc -l
 22
 $ stockholm -s -r mi-clave-de-prueba-123
 ```
-
-`head` cierra la tubería tras dos líneas. Un `print` normal fallaría con
-`BrokenPipeError` en el tercer archivo y dejaría el trabajo a medias; el
-programa lo captura, se vuelve silencioso y termina los 22.
 
 ### `-s`: ninguna salida, ni siquiera errores
 
@@ -716,7 +802,9 @@ $ /opt/stockholm/make_infection.sh
 
 ---
 
-## 7. Conclusión: el programa, por partes
+## Epílogo
+
+### El programa, por partes
 
 | Parte | Qué hace | Qué problema resuelve |
 |---|---|---|
@@ -738,7 +826,7 @@ archivos de prueba lleva menos de un segundo (`time stockholm -s -k …` dio
 
 ---
 
-## Cómo se ha comprobado (`make test`)
+### Cómo se ha comprobado (`make test`)
 
 *Anfitrión*:
 
@@ -759,6 +847,9 @@ docker exec stockholm /opt/stockholm/test.sh
 55 passed, 0 failed. (~/infection has been recreated)
 ```
 
+`make demo` hace lo mismo de forma guiada: recorre cada requisito del
+enunciado, enseña el comando exacto y qué mirar en la salida (para la
+corrección).
 Cubre lo mismo que esta guía de forma automática: opciones (`-h`, `-v`,
 errores), cifrado (22 archivos, subcarpetas, ocultos, mayúsculas, otras
 extensiones intactas, `.ft` sin renombrar, enlaces no seguidos, contenido
@@ -769,7 +860,7 @@ modificado: error y código 1), modo silencioso (ni siquiera errores), clave gen
 cerrada, archivo sin permisos, sin `~/infection` y `~/infection` como enlace.
 Recrea `~/infection` al empezar y al terminar.
 
-## Preguntas clave
+### Preguntas clave
 
 | Pregunta | Respuesta corta |
 |---|---|
@@ -789,7 +880,7 @@ Recrea `~/infection` al empezar y al terminar.
 
 ---
 
-## Para qué sirve en el mundo real
+### Para qué sirve en el mundo real
 
 **Caso de uso.** Entender **cómo opera un ransomware** por dentro: qué ficheros
 cifra, cómo los selecciona por extensión (aquí, las de WannaCry), cómo renombra

@@ -1,16 +1,6 @@
 # scorpion: de una foto a sus metadatos (y cómo borrarlos)
 
-Esta guía no parte del código terminado. Sigue el camino que se recorre
-delante de una imagen: dónde pueden estar sus metadatos, qué se prueba para
-leerlos, qué falla en el primer intento y qué decisión sale de cada problema.
-La estructura final del programa aparece **al final**, como conclusión.
-
-Programa: [`scorpion`](../scorpion). Dos modos:
-
-- **Mostrar** (`./scorpion FILE...`): atributos del archivo, propiedades de la
-  imagen, metadatos del formato y EXIF.
-- **Anonimizar** (`./scorpion -a FILE...`, el bonus): borra los metadatos del
-  archivo sin volver a codificar la imagen.
+Programa: [`scorpion`](../scorpion).
 
 **Dónde se lanzan los comandos.** Desde la raíz de `Arachnida/`, en Linux (o
 WSL), con el entorno virtual activado (`source .venv/bin/activate`, ver el
@@ -46,6 +36,13 @@ un clon en Linux nativo, `0o644`).
 - Mostrar "atributos básicos como la fecha de creación" **y** el EXIF.
 - **Bonus**: una opción para modificar/borrar los metadatos (aquí `-a`).
 - Se pueden usar librerías para manejar archivos, pero la lógica es propia.
+
+**Lo que tenemos:** una foto (`test_site/images/camera.jpg`), Python y Pillow, y
+una pregunta: si alguien recibe esta foto, ¿qué sabe de nosotros?
+
+**Lo que todavía no sabemos:** dónde viven los metadatos dentro de un archivo
+de imagen, si Pillow nos los enseña todos, y (el bonus) si se pueden borrar
+sin tocar la imagen en sí.
 
 ---
 
@@ -129,7 +126,7 @@ False
 
 No: en Linux `os.stat` no tiene `st_birthtime`. Queda `st_ctime`, y en muchos
 sitios se lee como *creation time*. Hipótesis: en Linux la `c` es de
-*change*, no de *creation*. Se comprueba cambiando solo los permisos, sin
+*change*, no de *creation*. La comprobamos cambiando solo los permisos, sin
 tocar el contenido:
 
 ```
@@ -147,17 +144,11 @@ nombre, dueño...). Llamarlo "Created" sería mentir.
 **Decisión** (`file_info`): mostrar `st_ctime` con su nombre real,
 `Metadata changed`, junto a `Modified`, `Accessed`, tamaño y permisos. La
 fecha en que se hizo la **foto** sí existe, pero dentro del archivo: es el
-`DateTimeOriginal` del EXIF (Paso 3).
-
-> **Pregunta típica:** "¿Por qué en Linux no sale `Created`?"
-> Porque `os.stat` en Linux no da la fecha de creación de forma portable, y
-> `st_ctime` es el último cambio de los metadatos del inode (lo he comprobado
-> con un `chmod`). Prefiero mostrar el dato con su nombre real a etiquetarlo
-> mal. La fecha de la foto está en el EXIF (`DateTimeOriginal`).
+`DateTimeOriginal` del EXIF, que es lo que miramos ahora.
 
 ## Paso 3: el EXIF con Pillow, primer intento
 
-Para lo que hay dentro se usa Pillow (la única librería externa). Su método
+Para lo que hay dentro usamos Pillow (la única librería externa). Su método
 para el EXIF es `getexif()`:
 
 ```
@@ -213,7 +204,31 @@ minutos, segundos). La organización del EXIF es:
   - `0x8769` → tabla **Exif**: fecha original, exposición, ISO, apertura,
     objetivo...
   - `0x8825` → tabla **GPS**: latitud, longitud, altitud. **La más sensible.**
-  - `0xA005` → tabla **Interop** (compatibilidad, poco interesante).
+- Y una tercera, **Interop** (`0xA005`, compatibilidad, poco interesante).
+  Esa es solo "lo dice el estándar": miramos si alguna imagen de prueba la
+  lleva, ni en IFD0 ni dentro de la tabla Exif (donde el estándar la sitúa):
+
+  ```
+  $ python3 -c "
+  from PIL import Image
+  import glob
+  for f in sorted(glob.glob('test_site/images/*.jpg') + glob.glob('test_site/images/*.png')):
+      ex = Image.open(f).getexif()
+      print(f'{f:32} IFD0: {0xA005 in ex}  Exif: {0xA005 in ex.get_ifd(0x8769)}')
+  "
+  test_site/images/camera.jpg      IFD0: False  Exif: False
+  test_site/images/level2.jpg      IFD0: False  Exif: False
+  test_site/images/level3.png      IFD0: False  Exif: False
+  test_site/images/level5.jpg      IFD0: False  Exif: False
+  test_site/images/level6.png      IFD0: False  Exif: False
+  test_site/images/logo.png        IFD0: False  Exif: False
+  test_site/images/photo.jpg       IFD0: False  Exif: False
+  ```
+
+  Ninguna la lleva, así que la incluimos por precaución y **no está probada**.
+  (Ojo: como el programa solo busca los punteros en IFD0, una Interop situada
+  dentro de la tabla Exif, que es donde el estándar la pone, no se
+  mostraría. Límite conocido, ver el epílogo.)
 
 **Decisión** (`exif_info` y la constante `SUB_IFDS`):
 
@@ -230,7 +245,8 @@ SUB_IFDS = {
   dice nada.
 - Para cada puntero presente, `get_ifd(id)` y mostrar la subtabla en su propia
   sección (`EXIF - Exif`, `EXIF - GPS`) con su diccionario de nombres. Va en
-  `try`: un EXIF corrupto no debe parar el programa.
+  `try`: un EXIF corrupto no debe parar el programa (precaución, no hemos
+  visto un EXIF corrupto).
 - Si no hay EXIF: `No EXIF data found.`
 
 ## Paso 4: no todo es EXIF
@@ -258,14 +274,45 @@ print(list(Image.open('test_site/images/banner.gif').info))
 
 Así que mostrar solo el EXIF dejaría fuera al autor de `logo.png`. **Decisión**
 (`image_info`): además del formato real, dimensiones, modo de color y número
-de fotogramas, recorrer `img.info` en una sección `Format metadata`. Dos
-excepciones: `exif` (ya se muestra decodificado) e `icc_profile` (binario: se
-resume como `<N bytes>`).
+de fotogramas, recorrer `img.info` en una sección `Format metadata`.
 
-Los valores son de tipos muy distintos, de ahí `fmt_value`:
+Probamos lo más simple, imprimir cada valor tal cual (cortamos las líneas a
+110 columnas con `cut` para que quepan aquí):
+
+```
+$ python3 -c "
+from PIL import Image
+img = Image.open('test_site/images/camera.jpg')
+for k, v in img.info.items():
+    print(f'{k:<28} {v}')
+" | cut -c1-110
+xmp                          b"<x:xmpmeta xmlns:x='adobe:ns:meta/'><rdf:RDF><rdf:Description xmlns:dc='http://
+jfif                         257
+jfif_version                 (1, 1)
+jfif_unit                    0
+jfif_density                 (1, 1)
+exif                         b"Exif\x00\x00MM\x00*\x00\x00\x00\x08\x00\t\x01\x0f\x00\x02\x00\x00\x00\x06\x00\x
+comment                      b'Holiday trip - do not share'
+icc_profile                  b'\x00\x00\x02Llcms\x04@\x00\x00mntrRGB XYZ \x07\xea\x00\x0c\x00\x06\x00\n\x00\x1
+dpi                          (72, 72)
+```
+
+Es ilegible por tres motivos:
+
+- **`bytes`**: salen como `b'...'` con escapes, y el XMP es un XML larguísimo
+  (la línea real mide casi doscientas columnas). El `exif` ya lo
+  enseñamos decodificado en el Paso 3, y el `icc_profile` es binario puro.
+- **El comentario** sale como `b'Holiday trip...'`, con la `b` y las comillas,
+  cuando es texto.
+- Y las tuplas (como el GPS `(48.0, 51.0, 30.13)`) hay que formatearlas
+  elemento a elemento.
+
+**Decisión**: dos excepciones, `exif` (ya se muestra decodificado) e
+`icc_profile` (binario: se resume como `<N bytes>`), y una función `fmt_value`
+para el resto:
 - `bytes` → se intenta leer como UTF-8; si no es texto imprimible
   (miniaturas, datos del fabricante), `<N bytes binary>` en vez de basura.
-- `tuple` → como el GPS `(48.0, 51.0, 30.13)`: se formatea cada elemento.
+- `tuple` → se formatea cada elemento.
 - Más de 120 caracteres → se corta con `...` (el XMP es un XML largo).
 
 Con todo junto (las fechas de `File` y la ruta varían):
@@ -382,7 +429,36 @@ $ ./scorpion test_site/images/logo.png test_site/images/banner.gif test_site/ima
 ## Paso 5: archivos que no son lo que dicen
 
 Un programa que recibe rutas del usuario va a recibir cosas raras. Las
-muestras de `test_site/samples/` cubren los casos:
+muestras de `test_site/samples/` cubren los casos. Primero lo más ingenuo:
+un bucle que abre cada archivo con Pillow y no se protege de nada:
+
+```
+$ cat > /tmp/loop_raw.py <<'EOF'
+import sys
+from PIL import Image
+for path in sys.argv[1:]:
+    with Image.open(path) as img:
+        print(path, img.format, img.size)
+EOF
+$ python3 /tmp/loop_raw.py test_site/samples/fake.jpg test_site/images/camera.jpg; echo "exit=$?"
+Traceback (most recent call last):
+  File "/tmp/loop_raw.py", line 4, in <module>
+    with Image.open(path) as img:
+         ^^^^^^^^^^^^^^^^
+  File "/home/ddel-bla/arach_venv/lib/python3.12/site-packages/PIL/Image.py", line 3730, in open
+    raise UnidentifiedImageError(msg)
+PIL.UnidentifiedImageError: cannot identify image file 'test_site/samples/fake.jpg'
+exit=1
+```
+
+`fake.jpg` es texto con extensión `.jpg`: Pillow mira el **contenido** y lo
+rechaza con `UnidentifiedImageError`. La extensión solo filtra; el formato lo
+decide el contenido. Pero el traceback ha parado el programa y `camera.jpg`,
+que es válida, **ni se ha mirado**. **Decisión:** un `try` **por archivo**:
+cualquier error (`UnidentifiedImageError`, `FormatError`, `OSError`) se captura
+y sale debajo de la cabecera de su archivo, sin parar el resto. Y antes de
+abrir, dos comprobaciones sencillas: **¿existe?** y **¿extensión soportada?**.
+Con eso:
 
 ```
 $ ./scorpion test_site/samples/fake.jpg test_site/samples/notes.txt nothing_here.png; echo "exit=$?"
@@ -418,18 +494,27 @@ $ ./scorpion test_site/samples/clean.png
 
 ```
 
-De aquí salen las decisiones de `scorpion(path, ...)` y `main()`:
-- Por cada archivo: cabecera con el nombre, **¿existe?**, **¿extensión
-  soportada?** y luego el modo. Cualquier error (`UnidentifiedImageError`
-  como en `fake.jpg`, `FormatError`, `OSError`) se captura y sale **debajo de
-  su cabecera**, sin parar el resto.
-- `fake.jpg` es texto con extensión `.jpg`: Pillow mira el contenido y lo
-  rechaza. La extensión solo filtra; el formato lo decide el contenido.
+Las decisiones de `scorpion(path, ...)` y `main()`:
 - `files` con `nargs="+"`: uno o más archivos; sin ninguno, `argparse` muestra
   el uso y sale con **2**.
-- Se procesan **todos** aunque alguno falle: `ok = scorpion(...) and ok`. El
-  orden importa: con `ok and scorpion(...)`, tras el primer fallo Python ya no
-  llamaría a `scorpion` (cortocircuito).
+- Se procesan **todos** aunque alguno falle: `ok = scorpion(...) and ok`. Con
+  el orden al revés, `ok and scorpion(...)`, el cortocircuito de Python se
+  salta los archivos que van después de un fallo. Lo comprobamos con una copia
+  así cambiada y `fake.jpg` el primero:
+
+  ```
+  $ sed 's/ok = scorpion(path, args.anonymize) and ok/ok = ok and scorpion(path, args.anonymize)/' scorpion > /tmp/scorpion_cc
+  $ chmod +x /tmp/scorpion_cc
+  $ /tmp/scorpion_cc test_site/samples/fake.jpg test_site/images/logo.png; echo "exit=$?"
+  ======================================================================
+    test_site/samples/fake.jpg
+  ======================================================================
+    Error: cannot process image: cannot identify image file 'test_site/samples/fake.jpg'
+
+  exit=1
+  ```
+
+  `logo.png` ni aparece. Con `... and ok` sí.
 - Salida **0** si todo fue bien, **1** si falló algún archivo.
 
 ---
@@ -439,7 +524,7 @@ De aquí salen las decisiones de `scorpion(path, ...)` y `main()`:
 ## Paso 6: primer intento, abrir y volver a guardar con Pillow
 
 La idea obvia: abrir la imagen con Pillow y guardarla sin pasarle los
-metadatos. Se prueba:
+metadatos. Lo probamos:
 
 ```
 $ python3 -c "
@@ -528,8 +613,9 @@ tablas de cuantización (`DB`), tamaño (`C0`), tablas de Huffman (`C4`), y por
 último `DA` (SOS) con los píxeles comprimidos.
 
 Por qué el recorrido se para en `DA`: los datos comprimidos pueden contener
-bytes `FF` que **no** son marcadores, así que a partir de SOS ya no se puede
-seguir parseando segmentos. Se copia todo hasta el final.
+bytes `FF` que **no** son marcadores (lo dice el estándar), así que a partir
+de SOS ya no se puede seguir parseando segmentos. Se copia todo hasta el
+final.
 
 Con eso, qué se queda y qué no:
 
@@ -545,17 +631,55 @@ Con eso, qué se queda y qué no:
 | `DB`, `C0`, `C4`... | DQT, SOF, DHT... | Necesarios para decodificar | Sí |
 | `DA` | SOS | Datos de la imagen | Sí, y **todo** lo que queda |
 
-`strip_jpeg` es ese recorrido, endurecido para archivos reales:
-1. Si no empieza por `FF D8`, no es un JPEG.
-2. En cada vuelta debe haber un `FF`; si no, el archivo está corrupto. Los
-   `FF` repetidos son relleno permitido por el estándar y se saltan.
-3. `D9` (fin) → se escribe y se termina.
-4. `D0`-`D7` y `01` son marcadores **sin longitud**: se copian tal cual.
-5. Si un segmento no cabe en lo que queda de archivo: `truncated JPEG`.
-6. `DA`: se copia todo hasta el final.
-7. Para el resto se decide según la tabla. Lo borrado se apunta con un nombre
-   legible (`APP1 Exif`, `APP1 XMP`, `APP2 ICC_PROFILE`, `COM (comment)`) y su
-   tamaño.
+De esa tabla, solo `E1`, `E2`, `FE` y `E0` aparecen en `camera.jpg`; el resto
+de filas (`E3`-`ED`, `EE`, `EF`, JFXX) son **del estándar y no están probadas**
+con ninguna imagen de prueba.
+
+`strip_jpeg` es ese recorrido, con comprobaciones para archivos reales. Las
+probamos cargando `scorpion` como módulo y llamando a la función a mano
+(la última prueba mete tres `FF` de relleno tras `FF D8`):
+
+```
+$ python3 - <<'EOF'
+import importlib.machinery, importlib.util
+l = importlib.machinery.SourceFileLoader("sc", "scorpion")
+spec = importlib.util.spec_from_loader("sc", l); sc = importlib.util.module_from_spec(spec); l.exec_module(sc)
+d = open("test_site/images/camera.jpg", "rb").read()
+for name, data in [("no JPEG", b"hola"), ("sin FF", d[:2] + b"\x00\x00" + d[2:]),
+                   ("truncado", d[:1000])]:
+    try: sc.strip_jpeg(data)
+    except Exception as e: print(f"{name:10} {type(e).__name__}: {e}")
+fill = d[:2] + b"\xff\xff\xff" + d[2:]
+out, rem = sc.strip_jpeg(fill)
+print("relleno FF:", len(rem), "borrados;", out == sc.strip_jpeg(d)[0])
+EOF
+no JPEG    FormatError: not a valid JPEG file
+sin FF     FormatError: corrupted JPEG (no marker at offset 2)
+truncado   FormatError: truncated JPEG
+relleno FF: 4 borrados; True
+```
+
+Cada comprobación, con qué la hemos visto:
+1. **Si no empieza por `FF D8`, no es un JPEG**: `no JPEG`. (En el programa,
+   el despachador del Paso 11 ya filtra por los primeros bytes; esto es una
+   segunda red.)
+2. **En cada vuelta debe haber un `FF`**: `sin FF` da `corrupted JPEG`. Los
+   `FF` repetidos son relleno permitido por el estándar y se saltan:
+   `relleno FF` da el mismo resultado que el archivo original.
+3. **Segmento que no cabe en lo que queda de archivo → `truncated JPEG`**:
+   `truncado` (un JPEG cortado a 1000 bytes, a mitad del segmento ICC). Es el
+   mismo caso que `cut.jpg` en el Paso 11.
+4. **`D9` (fin de imagen) → se escribe y se termina.** Del estándar, no
+   probado: en nuestras imágenes el recorrido siempre termina antes, en `DA`.
+5. **`D0`-`D7` y `01` son marcadores sin longitud**: se copian tal cual. Del
+   estándar, no probado: no hay ninguno antes de `DA` en las imágenes de
+   prueba.
+6. **`DA`: se copia todo hasta el final.** Visto en el listado de arriba:
+   38168 bytes de datos comprimidos que se conservan enteros (se comprueba en
+   el Paso 12).
+7. **Para el resto se decide según la tabla.** Lo borrado se apunta con un
+   nombre legible (`APP1 Exif`, `APP1 XMP`, `APP2 ICC_PROFILE`,
+   `COM (comment)`) y su tamaño; los nombres salen en el Paso 12.
 
 ## Paso 8: cómo está hecho un PNG
 
@@ -605,9 +729,9 @@ que primera letra mayúscula = chunk **crítico** (sin él no se puede mostrar l
 imagen: `IHDR`, `PLTE`, `IDAT`, `IEND`), minúscula = **auxiliar**.
 
 Pero no todos los auxiliares son metadatos: `tRNS` (transparencia) o `gAMA`
-(gamma) cambian cómo se ve la imagen. **Decisión**: los críticos se copian
-siempre; de los auxiliares solo los de una **lista blanca**
-(`PNG_SAFE_CHUNKS`):
+(gamma) cambian cómo se ve la imagen (del estándar; ninguno está en
+`logo.png`). **Decisión**: los críticos se copian siempre; de los auxiliares
+solo los de una **lista blanca** (`PNG_SAFE_CHUNKS`):
 
 | Chunk | Para qué | ¿Se queda? |
 |---|---|---|
@@ -623,6 +747,8 @@ siempre; de los auxiliares solo los de una **lista blanca**
 | cualquier otro | Desconocido | **No** |
 
 Lista blanca y no negra: un chunk de metadatos nuevo o raro se borra igual.
+Los de la lista blanca son del estándar y no los hemos visto en ninguna imagen
+de prueba; los que borramos y sí vimos son `tEXt`, `iTXt`, `eXIf` y `pHYs`.
 
 ## Paso 9: cómo está hecho un GIF
 
@@ -646,7 +772,7 @@ $ xxd -l 16 test_site/images/banner.gif
 00000000: 4749 4638 3961 6801 f000 8500 00cf e1ff  GIF89ah.........
 ```
 
-La estructura de un GIF:
+Según el estándar, la estructura de un GIF es:
 
 ```
 GIF89a                     cabecera (6 bytes)
@@ -658,24 +784,81 @@ bloques...                 extensiones (21) e imágenes (2C)
 
 - **Tabla de colores**: el byte de flags (offset 10) es `85`. El bit `0x80`
   dice que hay tabla, y los 3 bits bajos (`5`) su tamaño: `3 × 2^(5+1)` = 192
-  bytes (3 bytes por color, R, G, B).
+  bytes (3 bytes por color, R, G, B). Con los 13 bytes de cabecera y pantalla
+  lógica, los bloques empiezan en el byte 205.
 - **Sub-bloques**: los datos se guardan en trozos `<tamaño 1 byte> <datos>`,
-  terminados por un trozo de tamaño 0. `gif_skip_subblocks` salta hasta el
-  final de esa cadena.
+  terminados por un trozo de tamaño 0.
 
-El comentario y el XMP son **extensiones** (`21`) con su propia etiqueta. El
-`NETSCAPE2.0` también es una extensión de aplicación, pero solo guarda las
-repeticiones de la animación (`loop`). **Decisión**:
+Mismo experimento que con el JPEG y el PNG: un recorrido mínimo que lista los
+bloques (empieza en el byte 205 y salta con esas reglas):
+
+```sh
+cat > /tmp/gif_blocks.py <<'EOF'
+import sys
+data = open(sys.argv[1], "rb").read()
+flags = data[10]
+i = 13
+if flags & 0x80:
+    i += 3 * 2 ** ((flags & 7) + 1)
+print(f"{0:6}  cabecera, pantalla lógica y tabla de colores global ({i} bytes)")
+def skip(i):
+    while True:
+        size = data[i]; i += 1 + size
+        if size == 0:
+            return i
+while data[i] != 0x3B:
+    start = i
+    if data[i] == 0x2C:
+        lflags = data[i + 9]
+        i += 10
+        if lflags & 0x80:
+            i += 3 * 2 ** ((lflags & 7) + 1)
+        i = skip(i + 1)
+        print(f"{start:6}  2C     imagen ({i - start} bytes)")
+    else:
+        label = data[i + 1]
+        i = skip(i + 2)
+        extra = data[start + 3:start + 14] if label == 0xFF else b""
+        print(f"{start:6}  21 {label:02X}  {i - start:5} bytes  {extra}")
+print(f"{i:6}  3B     fin")
+EOF
+```
+
+```
+$ python3 /tmp/gif_blocks.py test_site/images/banner.gif
+     0  cabecera, pantalla lógica y tabla de colores global (205 bytes)
+   205  21 FF     19 bytes  b'NETSCAPE2.0'
+   224  21 FE     43 bytes  b''
+   267  21 F9      8 bytes  b''
+   275  2C     imagen (7927 bytes)
+  8202  21 F9      8 bytes  b''
+  8210  2C     imagen (2033 bytes)
+ 10243  21 F9      8 bytes  b''
+ 10251  2C     imagen (1441 bytes)
+ 11692  21 FF     43 bytes  b'XMP DataXMP'
+ 11735  3B     fin
+```
+
+Sale lo que esperábamos: tres imágenes (los 3 fotogramas), cada una con su
+`21 F9` delante (control gráfico: duración y transparencia), y tres bloques
+que no son imagen: `21 FE` (el **comentario**, 43 bytes), `21 FF` con
+`NETSCAPE2.0` (solo guarda las repeticiones de la animación, `loop`) y, al
+final, `21 FF` con `XMP DataXMP` (el XMP con el autor, 43 bytes). El
+comentario y el XMP son **extensiones** (`21`) con su propia etiqueta.
+**Decisión**:
 
 | Byte | Bloque | ¿Se queda? |
 |---|---|---|
 | `2C` | Imagen (descriptor + tabla local + datos LZW) | Sí |
 | `21 F9` | Control gráfico: duración del fotograma, transparencia | Sí |
-| `21 01` | Texto plano (se dibuja en la imagen) | Sí |
+| `21 01` | Texto plano (se dibuja en la imagen) | Sí (del estándar, no probado) |
 | `21 FE` | **Comentario** | **No** |
-| `21 FF` + `NETSCAPE2.0` / `ANIMEXTS1.0` | Repeticiones de la animación | Sí |
+| `21 FF` + `NETSCAPE2.0` / `ANIMEXTS1.0` | Repeticiones de la animación | Sí (`ANIMEXTS1.0`: del estándar, no probado) |
 | `21 FF` + otro | **Extensión de aplicación** (XMP, datos de programas) | **No** |
 | `3B` | Fin | Sí |
+
+`gif_skip_subblocks` es la función que salta hasta el final de una cadena de
+sub-bloques, y la usan tanto las imágenes como las extensiones.
 
 ## Paso 10: cómo está hecho un BMP
 
@@ -690,12 +873,62 @@ $ xxd -l 64 test_site/images/level1.bmp | head -4
 `BM`, el tamaño, y en el offset 14 el tamaño de la cabecera: `28` = 40 bytes,
 una cabecera clásica (`BITMAPINFOHEADER`): ancho, alto, bits por píxel... y a
 partir de `0x36` directamente los píxeles. No hay sitio para EXIF ni texto. Lo
-único extra que puede llevar un BMP es un perfil ICC, en la cabecera V5.
+único extra que puede llevar un BMP es un perfil ICC, en la cabecera V5 (del
+estándar).
 
 **Decisión**: aquí sí se usa Pillow para volver a guardar. El problema del
-Paso 6 era la recompresión, y BMP **no comprime**: re-guardarlo no pierde
-nada, y Pillow escribe una cabecera simple sin perfil. `BytesIO` hace de
-"archivo en memoria" para no tocar el disco.
+Paso 6 era la recompresión con pérdida de JPEG; con BMP no pasa: aunque el
+formato admite compresión RLE (4 u 8 bits), Pillow descomprime al leer y
+escribe sin comprimir, así que no se pierde ningún píxel (no tenemos una
+muestra RLE, esto es lo que dice el formato). Pillow escribe una cabecera
+simple, sin perfil. `BytesIO` hace de "archivo en memoria" para no tocar el
+disco. El programa apunta `ICC color profile` como borrado si
+`"icc_profile" in img.info`.
+
+Esa rama es la que no hemos ejecutado en ningún sitio, así que la
+probamos con un BMP con cabecera V5 y un perfil ICC incrustado, montado a
+mano (2x2 píxeles; el perfil son bytes con la firma `lcms`):
+
+```sh
+python3 - <<'EOF'
+import struct
+w = h = 2
+pix = b"".join(b"\x10\x20\x30" * w + b"\x00\x00" for _ in range(h))
+prof = b"\x00\x00\x02Llcms" + b"\x00" * 200
+hdr_size = 124
+off = 14 + hdr_size
+v5 = struct.pack("<IiiHHIIiiII", hdr_size, w, h, 1, 24, 0, len(pix), 2835, 2835, 0, 0)
+v5 += struct.pack("<I", 0x4D424544) + b"\x00" * 36 + b"\x00" * 12 + b"\x00" * 12
+v5 += struct.pack("<IIII", 4, off + len(pix), len(prof), 0)
+v5 = v5.ljust(hdr_size, b"\x00")
+data = b"BM" + struct.pack("<IHHI", off + len(pix) + len(prof), 0, 0, off) + v5 + pix + prof
+open("/tmp/sc/icc.bmp", "wb").write(data)
+EOF
+```
+
+```
+$ python3 -c "
+from PIL import Image
+im = Image.open('/tmp/sc/icc.bmp'); print(im.size, list(im.info))"
+(2, 2) ['dpi', 'compression']
+$ ./scorpion -a /tmp/sc/icc.bmp
+======================================================================
+  /tmp/sc/icc.bmp
+======================================================================
+
+  -- Anonymize --
+  No metadata found, file left unchanged.
+
+$ grep -a -c lcms /tmp/sc/icc.bmp
+1
+```
+
+Resultado incómodo: Pillow **no** expone el perfil ICC de un BMP en
+`img.info`, así que `has_profile` nunca es verdadero, la rama no se ejecuta y
+el perfil sigue dentro del archivo (`lcms` sigue ahí). Es una **limitación
+conocida del programa**, no un comportamiento correcto: un BMP con perfil ICC V5
+no se limpia. Con los BMP "normales" (cabecera de 40 bytes, como `level1.bmp`)
+no hay nada que borrar y el resultado es correcto. Lo anotamos en el epílogo.
 
 ## Paso 11: elegir el formato y escribir sin romper nada
 
@@ -757,12 +990,44 @@ $ ./scorpion -a /tmp/sc/cut.jpg /tmp/sc/png_named.jpg test_site/samples/fake.jpg
 
 exit=1
 $ ls -l /tmp/sc/cut.jpg
--rw-r--r-- 1 ddel-bla ddel-bla 1000 Dec 12 13:52 /tmp/sc/cut.jpg
+-rw-r--r-- 1 ddel-bla ddel-bla 1000 Dec 13 21:02 /tmp/sc/cut.jpg
 $ rm /tmp/sc/cut.jpg /tmp/sc/png_named.jpg
 ```
 
 El truncado da error y queda intacto (1000 bytes); el PNG con extensión
 `.jpg` se trata como PNG; el texto no se reconoce como imagen.
+
+Ojo con lo que demuestra esta prueba: el truncado se detecta **antes** de
+escribir nada (el recorrido falla antes de llegar a `anonymize`'s escritura),
+así que no prueba que el temporal protege de un fallo **al escribir**. Para
+eso necesitamos un fallo real de escritura: una carpeta de solo lectura,
+donde ni siquiera se puede crear el temporal (hace falta ser un usuario normal,
+no root):
+
+```
+$ mkdir -p /tmp/ro && cp test_site/images/logo.png /tmp/ro/ && chmod 555 /tmp/ro
+$ ./scorpion -a /tmp/ro/logo.png; echo "exit=$?"
+======================================================================
+  /tmp/ro/logo.png
+======================================================================
+
+  -- Anonymize --
+  Error: cannot process image: [Errno 13] Permission denied: '/tmp/ro/.scorpion__tmskm3p'
+
+exit=1
+$ ls -l /tmp/ro
+total 16
+-rwxr-xr-x 1 ddel-bla ddel-bla 14691 Dec 13 21:02 logo.png
+$ cmp /tmp/ro/logo.png test_site/images/logo.png && echo intacto
+intacto
+$ chmod 755 /tmp/ro; rm -rf /tmp/ro
+```
+
+El fallo sale como error normal de ese archivo, el original queda intacto y no
+queda ningún temporal. (Es un fallo al **crear** el temporal; un fallo a mitad
+de `write`, por disco lleno, no lo hemos reproducido: el diseño asegura que el
+original no se toca hasta `os.replace`, pero esa parte es del razonamiento,
+no de la prueba.)
 
 ## Paso 12: comprobarlo todo
 
@@ -815,8 +1080,9 @@ $ ./scorpion -a /tmp/sc/*; echo "exit=$?"
 exit=0
 ```
 
-Lo borrado coincide con lo que se vio en los pasos 7 y 8 (las mismas longitudes
-de segmento y de chunk). Ahora, cuatro comprobaciones:
+(Con `icc.bmp` del Paso 10 en la carpeta, ese archivo sale también como
+`No metadata found`.) Lo borrado coincide con lo que se vio en los pasos 7 y 8
+(las mismas longitudes de segmento y de chunk). Ahora, cuatro comprobaciones:
 
 **1. scorpion ya no ve nada:**
 
@@ -835,7 +1101,8 @@ $ ./scorpion /tmp/sc/camera.jpg
 ```
 
 **2. No queda rastro en los bytes** (ni siquiera el XMP del GIF que el modo
-mostrar no veía):
+mostrar no veía). `Jane`, `Canon`, `GIMP` y `ARACHNE` son las cadenas
+sensibles que vimos desde el Paso 1:
 
 ```
 $ grep -a -l -E "Jane|Canon|GIMP|ARACHNE" /tmp/sc/*; echo "exit=$?"
@@ -890,13 +1157,55 @@ $ ./scorpion -a /tmp/sc/camera.jpg
 
 ```
 
-Al terminar: `rm -rf /tmp/sc /tmp/jpeg_segments.py /tmp/png_chunks.py`.
+Al terminar: `rm -rf /tmp/sc /tmp/jpeg_segments.py /tmp/png_chunks.py
+/tmp/gif_blocks.py /tmp/loop_raw.py /tmp/scorpion_cc`.
 
-> **Pregunta típica:** "¿Cómo sabes que la imagen no cambia?"
-> Porque no se recomprime: los bloques con los píxeles (`SOS` en JPEG, `IDAT`
-> en PNG, los datos LZW en GIF) se copian byte a byte. Lo he comprobado
-> comparando los píxeles antes y después: son idénticos. Con Pillow
-> re-guardando, en cambio, no lo eran (Paso 6).
+---
+
+## Epílogo
+
+### El programa por partes
+
+```
+main()                         lee -a y la lista de archivos (Paso 5)
+ └─ scorpion(path, anonymize)  para cada archivo: existe, extensión, modo
+     ├─ modo mostrar
+     │   ├─ file_info()        os.stat: tamaño, fechas, permisos (Paso 2)
+     │   ├─ image_info()       formato, tamaño, modo, img.info (Paso 4)
+     │   └─ exif_info()        IFD0 + subtablas Exif, GPS, Interop (Paso 3)
+     └─ modo -a
+         └─ anonymize()        magic number + escritura atómica (Paso 11)
+             └─ strip_jpeg / strip_png / strip_gif / strip_bmp (Pasos 7-10)
+```
+
+| Parte | Qué problema resolvió |
+|---|---|
+| `EXTENSIONS` | Las extensiones que pide el enunciado (las de spider) |
+| `SUB_IFDS` | El EXIF es un árbol: punteros a las tablas Exif, GPS e Interop (Paso 3) |
+| `fmt_time`, `fmt_value`, `section`, `row` | Salida ilegible: `bytes`, tuplas y XML larguísimos (Paso 4) |
+| `file_info` | Metadatos del sistema de archivos; `st_ctime` no es la creación (Paso 2) |
+| `image_info` | Formato real, dimensiones y metadatos propios de cada formato (Paso 4) |
+| `exif_info` | EXIF con nombres en vez de números y subtablas (Paso 3) |
+| `FormatError`, `strip_jpeg` | Recorrer segmentos JPEG sin recomprimir (Pasos 6-7) |
+| `PNG_SAFE_CHUNKS`, `strip_png` | Chunks PNG con lista blanca (Paso 8) |
+| `gif_skip_subblocks`, `strip_gif` | Bloques GIF, incluido el XMP que Pillow no enseña (Paso 9) |
+| `strip_bmp` | Re-guardado sin pérdida (Paso 10) |
+| `STRIPPERS`, `anonymize` | Elegir por magic number y escribir con archivo temporal (Paso 11) |
+| `scorpion`, `main` | Un `try` por archivo, procesar todos y código de salida (Paso 5) |
+
+Las dos ideas que lo sostienen todo:
+1. **Hay metadatos en dos sitios**: el sistema de archivos y dentro del
+   archivo. Solo los de dentro viajan con la imagen.
+2. **Un archivo de imagen es una lista de bloques.** Anonimizar = recorrerlos,
+   copiar los que forman la imagen y no copiar los de metadatos.
+
+### Cómo se verificó
+
+El proyecto no tiene `make test`: la verificación son las pruebas de cada
+paso. Las más importantes, las del Paso 12: scorpion ya no ve metadatos en las
+copias, `grep` no encuentra ninguna cadena sensible, los segmentos que quedan
+son los de la imagen, los píxeles son idénticos antes y después, y una
+segunda pasada no encuentra nada que borrar.
 
 ### Lo que `-a` no puede (o no hace)
 
@@ -911,61 +1220,26 @@ Al terminar: `rm -rf /tmp/sc /tmp/jpeg_segments.py /tmp/png_chunks.py`.
   dos scans no se borraría. No pasa con las imágenes de prueba.
 - El segmento JFIF (`APP0`) que se conserva puede, según el estándar, llevar
   una miniatura sin comprimir. Las de prueba no la llevan.
+- Un BMP con perfil ICC (cabecera V5) no se limpia: Pillow no expone ese perfil
+  y el programa dice "No metadata found" (Paso 10).
+- El modo mostrar solo busca la tabla Interop en IFD0, no dentro de la tabla
+  Exif (Paso 3); ninguna imagen de prueba la lleva.
 
----
-
-## Conclusión: cómo queda el programa
-
-Cada parte del código es la respuesta a uno de los pasos:
-
-```
-main()                         lee -a y la lista de archivos (Paso 5)
- └─ scorpion(path, anonymize)  para cada archivo: existe, extensión, modo
-     ├─ modo mostrar
-     │   ├─ file_info()        os.stat: tamaño, fechas, permisos (Paso 2)
-     │   ├─ image_info()       formato, tamaño, modo, img.info (Paso 4)
-     │   └─ exif_info()        IFD0 + subtablas Exif, GPS, Interop (Paso 3)
-     └─ modo -a
-         └─ anonymize()        magic number + escritura atómica (Paso 11)
-             └─ strip_jpeg / strip_png / strip_gif / strip_bmp (Pasos 7-10)
-```
-
-| Parte | Líneas | Qué hace |
-|---|---|---|
-| Imports | 8-16 | `argparse`, `os` (`stat`), `shutil` (`copymode`), `struct` (longitudes binarias), `sys`, `tempfile`, `datetime`, y **Pillow** como única librería externa |
-| `EXTENSIONS`, `SUB_IFDS` | 18-25 | Extensiones de spider; punteros a subtablas EXIF |
-| `fmt_time`, `fmt_value`, `section`, `row` | 28-56 | Formato de salida: timestamps a texto, bytes/tuplas legibles, corte a 120 caracteres, columnas alineadas a 28 |
-| `file_info` | 59-70 | Metadatos del sistema de archivos |
-| `image_info` | 73-87 | Propiedades de la imagen y metadatos del formato |
-| `exif_info` | 90-114 | EXIF |
-| `FormatError`, `strip_jpeg` | 123-192 | Segmentos JPEG |
-| `PNG_SAFE_CHUNKS`, `strip_png` | 195-228 | Chunks PNG con lista blanca |
-| `gif_skip_subblocks`, `strip_gif` | 231-287 | Bloques GIF |
-| `strip_bmp` | 290-302 | Re-guardado sin pérdida |
-| `STRIPPERS`, `anonymize` | 305-345 | Elegir por magic number y escribir de forma segura |
-| `scorpion`, `main` | 348-388 | Comprobaciones, errores por archivo, código de salida |
-
-Las dos ideas que lo sostienen todo:
-1. **Hay metadatos en dos sitios**: el sistema de archivos y dentro del
-   archivo. Solo los de dentro viajan con la imagen.
-2. **Un archivo de imagen es una lista de bloques.** Anonimizar = recorrerlos,
-   copiar los que forman la imagen y no copiar los de metadatos.
-
----
-
-## Preguntas clave
+### Preguntas clave
 
 | Pregunta | Respuesta corta |
 |---|---|
 | ¿Qué son los metadatos? | Datos sobre los datos: información que describe el archivo (quién, cuándo, dónde, con qué). |
 | ¿Qué es EXIF? | Un estándar para guardar metadatos dentro de JPEG (y otros): cámara, fecha, exposición, GPS... Organizado en tablas con punteros a subtablas (Exif, GPS). |
+| ¿Por qué en Linux no sale `Created`? | Porque `os.stat` en Linux no da la fecha de creación de forma portable, y `st_ctime` es el último cambio de los metadatos del inode (lo comprobamos con un `chmod`). Preferimos mostrar el dato con su nombre real a etiquetarlo mal. La fecha de la foto está en el EXIF (`DateTimeOriginal`). |
 | ¿Por qué GIF y BMP no muestran EXIF? | Sus formatos no tienen sitio para EXIF. GIF puede llevar comentarios, que sí se muestran. |
 | ¿Usas una librería para leer el EXIF? | Pillow para leer el archivo y las tablas EXIF; la organización, el formato de salida y toda la anonimización son propios. |
 | ¿Cómo detectas una imagen falsa? | Pillow (al mostrar) o el *magic number* (al anonimizar) comprueban el contenido real, no la extensión. |
-| ¿Qué es un *magic number*? | Los bytes fijos con los que empieza cada formato: `FF D8` JPEG, `89 PNG` PNG, `GIF8` GIF, `BM` BMP. |
+| ¿Qué es un *magic number*? | Los bytes fijos con los que empieza cada formato. `scorpion` usa los 2 primeros: `FF D8` JPEG, `89 50` (`\x89P`, de `\x89PNG`) PNG, `47 49` (`GI`, de `GIF8`) GIF, `42 4D` (`BM`) BMP. |
 | ¿Por qué no volver a guardar la imagen con Pillow? | En JPEG recomprime (pierde calidad, los píxeles cambian) y además conserva el comentario. Probado en el Paso 6. |
+| ¿Cómo sabes que la imagen no cambia? | Porque no se recomprime: los bloques con los píxeles (`SOS` en JPEG, `IDAT` en PNG, los datos LZW en GIF) se copian byte a byte. Lo comprobamos comparando los píxeles antes y después: son idénticos. Con Pillow re-guardando, en cambio, no lo eran (Paso 6). |
 | ¿Lista blanca o negra? | Blanca: solo se conserva lo necesario para ver la imagen. Lo desconocido se borra. |
-| ¿Por qué un archivo temporal? | Para que el original nunca quede a medio escribir si algo falla: `os.replace` es atómico. |
+| ¿Por qué un archivo temporal? | Para que el original nunca quede a medio escribir si algo falla: `os.replace` es atómico. Probado con un fallo al crear el temporal (carpeta de solo lectura); un fallo a mitad de escritura no lo hemos reproducido. |
 | ¿Dónde está la fecha de creación? | En el sistema de archivos, pero `os.stat` en Linux no la da (`st_ctime` es el último cambio de metadatos del inode). La de la foto está en el EXIF (`DateTimeOriginal`). |
 
 ---

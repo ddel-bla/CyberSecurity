@@ -48,8 +48,6 @@ and a `notes/` folder that explains it line by line (in Spanish).
 └── <program>            the deliverable itself
 ```
 
-Each project's subject (PDF) lives inside its own folder.
-
 ## Running a project
 
 Most projects run with Docker:

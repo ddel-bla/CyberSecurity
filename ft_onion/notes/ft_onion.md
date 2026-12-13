@@ -1,9 +1,10 @@
 # ft_onion: de "una web en Tor" a un servicio oculto endurecido
 
-Esta guía no parte de la solución. Sigue el camino: qué pide el enunciado,
-qué problema aparece en cada paso, qué se prueba, qué se observa y solo
-entonces qué directiva lo resuelve. Las tablas de configuración aparecen al
-final de cada paso, como conclusión.
+Esto es un diario: lo que hacemos, paso a paso, para llegar al objetivo. Cada
+paso arranca de un problema o de una pregunta que sale del anterior; probamos,
+miramos lo que sale y solo entonces decidimos. La teoría aparece donde el
+camino la necesita. Al final hay un epílogo con la herramienta de evaluación,
+el resumen amenaza → respuesta y las preguntas clave.
 
 **Dónde se lanzan los comandos.** Todos desde la carpeta `ft_onion/` del
 repositorio, en una terminal Linux con Docker (aquí: WSL con Ubuntu 24.04,
@@ -13,15 +14,16 @@ El prefijo dice **dónde** se ejecuta cada uno:
 | Prefijo | Dónde corre | Qué es |
 |---|---|---|
 | `make ...`, `curl ...`, `docker ...` sin `exec` | el anfitrión | |
-| `docker exec ft_onion ...` | dentro del contenedor del **servicio** | **la solución** |
-| `docker exec ft_onion_tester ...` | dentro del contenedor del **evaluador** | **la herramienta de evaluación** |
+| `docker exec ft_onion ...` | dentro del contenedor del **servicio** | la solución |
+| `docker exec ft_onion_tester ...` | dentro del contenedor del **evaluador** | el visitante que usamos para probar (se presenta en el paso 3) |
 
-Todas las salidas son reales. **Cambian de una máquina a otra**: la dirección
-`.onion` (aquí `w6ycz…mzjid.onion`; cada `make clean` crea otra), las huellas
-de las claves (`SHA256:AD7j…`, `SHA256:Im5K…`), los puertos efímeros y PIDs de
-los logs, el puerto del DNS de Docker (`127.0.0.11:xxxxx`), las IPs de los
-relays, las fechas y todos los tiempos. Los atajos `onion-*` del tester
-imprimen antes el comando real que ejecutan (líneas que empiezan por `+`).
+Todas las salidas son reales, pero **cambian de una máquina a otra y de una
+ejecución a otra**: la dirección `.onion` (cada `make clean` crea otra; en
+esta guía salen dos, `w6ycz…mzjid.onion` y `o6zkc…rsid.onion`, porque las
+salidas vienen de dos ejecuciones), las huellas de las claves, los puertos
+efímeros y PIDs de los logs, las IPs de los relays, las fechas y todos los
+tiempos. Los atajos `onion-*` del tester imprimen antes el comando real que
+ejecutan (líneas que empiezan por `+`).
 
 Algunos pasos **rompen algo a propósito** dentro del contenedor en marcha para
 ver la diferencia; cada uno va seguido del comando que lo deshace. `make re`
@@ -29,50 +31,9 @@ también lo deshace todo: arranca de nuevo desde la imagen.
 
 ---
 
-## 0. Antes de nada: la solución y la herramienta de evaluación son cosas distintas
+## 0. Punto de partida
 
-El repositorio contiene **dos contenedores** con papeles opuestos. Mezclarlos
-es el error más fácil:
-
-| | `ft_onion` = **la solución** | `ft_onion_tester` = **la herramienta de evaluación** |
-|---|---|---|
-| Archivos | `index.html`, `nginx.conf`, `sshd_config`, `torrc` (los entregables) + `Dockerfile`, `entrypoint.sh` | todo lo que hay en `tester/` |
-| Tor | **publica** el servicio oculto (`SocksPort 0`) | es un **cliente** (`SocksPort 9050`) |
-| SSH | **servidor** `sshd`, configurado por `sshd_config` | **cliente** `ssh`, configurado por `tester/ssh_config` |
-| Puertos publicados | **ninguno** | 8080, 8081 y 9050, solo en `127.0.0.1` |
-| Para qué | lo que pide el enunciado | sustituir a Tor Browser para evaluar sin instalar nada |
-
-**`sshd_config` ≠ `ssh_config`.** La `d` es de *daemon*: `sshd_config` dice
-**quién puede entrar y cómo** al servidor; ahí (y en `Dockerfile` y
-`entrypoint.sh`) está todo el endurecimiento del bonus. `tester/ssh_config`
-solo dice **cómo se conecta el evaluador**: por qué proxy, a qué puerto, con
-qué usuario y qué clave. No endurece nada. Se ve preguntando a cada programa
-qué configuración usa de verdad:
-
-```
-$ docker exec ft_onion_tester sh -c 'ssh -G "$(onion)" 2>/dev/null' | grep -E '^(user|port|identityfile|proxycommand) '
-user onion
-port 4242
-identityfile /shared/id_ed25519
-proxycommand nc -X 5 -x 127.0.0.1:9050 %h %p
-
-$ docker exec ft_onion sh -c "sshd -T | grep -E '^(port|listenaddress|permitrootlogin|passwordauthentication|authenticationmethods|disableforwarding) '"
-port 4242
-listenaddress 127.0.0.1:4242
-permitrootlogin no
-passwordauthentication no
-disableforwarding yes
-authenticationmethods publickey
-```
-
-(`ssh -G` imprime la configuración **del cliente** para un destino; `sshd -T`
-la **del servidor**.) Ojo: dentro de `ft_onion` también existe
-`/etc/ssh/ssh_config`, pero es el archivo por defecto de Debian (viene con el
-paquete del cliente), no forma parte del proyecto.
-
----
-
-## 1. El problema: qué pide el enunciado
+**Lo que pide el enunciado:**
 
 - Un servidor web que muestre **una página estática** (`index.html`, un solo
   archivo) en la red Tor, con una dirección del tipo `xxxxxxxxx.onion`.
@@ -82,74 +43,23 @@ paquete del cliente), no forma parte del proyecto.
 - Entregar `index.html`, `nginx.conf`, `sshd_config`, `torrc`, y **justificar**
   el entorno elegido (Docker, VM…).
 - Bonus: **SSH fortificado** ("se probará a fondo") o una aplicación interactiva.
-  Aquí se ha hecho el SSH.
+  Aquí hacemos el SSH.
 
-La pregunta que lo ordena todo: **¿cómo se accede a un servidor por el puerto
-80 y el 4242 sin abrir ni el 80 ni el 4242?**
+**Lo que tenemos.** Una máquina de evaluación donde no se puede instalar nada,
+así que elegimos **Docker**: todo (Nginx, Tor, OpenSSH y hasta el cliente Tor
+con el que probaremos) va dentro de imágenes; es reproducible
+(`make clean && make up` en cualquier máquina) y no toca el anfitrión (ni
+paquetes, ni firewall, ni puertos). Esta es la justificación que pide el
+enunciado. Un segundo contenedor hará de visitante para evaluar sin instalar
+Tor Browser.
 
----
-
-## 2. Lo que hay que entender antes: Tor y los servicios ocultos
-
-### Qué es Tor
-Una red de miles de servidores voluntarios (**relays**). Tu tráfico no va
-directo al destino: pasa por un **circuito de 3 relays** y va cifrado en
-**capas**, como una cebolla (*onion routing*):
-- El primero (**guard**) sabe quién eres, pero no adónde vas.
-- El del medio no sabe ninguna de las dos cosas.
-- El último (**exit**) sabe adónde vas, pero no quién eres.
-
-Cada relay solo quita su capa de cifrado y ve el siguiente salto.
-
-### Qué es un servicio oculto (*onion service*)
-Un servidor accesible **solo desde dentro de Tor**, sin IP pública conocida.
-Ni el visitante sabe dónde está el servidor ni el servidor sabe quién es el
-visitante. Funcionamiento simplificado:
-
-1. Al arrancar, el Tor del servicio elige unos relays como **puntos de
-   introducción** y monta circuitos hasta ellos.
-2. Publica un **descriptor** (firmado con su clave) en unos relays especiales
-   (**HSDir**) que hacen de "directorio": "para hablar conmigo, pregunta en
-   estos puntos de introducción".
-3. El visitante lee el descriptor, elige un relay como **punto de encuentro**
-   (*rendezvous*) y avisa al servicio a través de un punto de introducción.
-4. Visitante y servicio montan cada uno **su propio circuito** hasta el punto
-   de encuentro, que los une. El del visitante tiene 3 saltos y el punto de
-   encuentro es el tercero; el del servicio tiene 4, uno más antes de llegar,
-   porque el punto de encuentro lo ha elegido el visitante (si fuera un relay
-   malicioso, seguiría habiendo 3 relays entre él y el servicio).
-
-```
-visitante ─ G ─ M ─ RP ─ M ─ M ─ G ─ servicio      G guard · M middle · RP rendezvous
-```
-
-Resultado: **6 relays** entre los dos, **cifrado de extremo a extremo** y
-**ningún exit**: el tráfico nunca sale a internet.
-
-### La respuesta a la pregunta del enunciado
-El Tor del servicio **solo hace conexiones salientes** hacia la red Tor. Los
-visitantes llegan **por esos mismos circuitos**, que el servicio ha abierto
-él mismo. No hay nada escuchando hacia fuera: ni se puede escanear ni hay que
-abrir nada en el router o el firewall. Los "puertos 80 y 4242" son puertos
-**de la dirección `.onion`**, no de la máquina (se comprueba en el paso 2).
-
-### La dirección `.onion` (v3)
-56 caracteres en **base32** (5 bits por carácter = 35 bytes):
-- **32 bytes**: la **clave pública** ed25519 del servicio,
-- **2 bytes**: checksum (detecta errores al escribirla),
-- **1 byte**: versión (`3`).
-
-La dirección **es** la clave pública: nadie puede suplantar el servicio sin la
-clave privada (`hs_ed25519_secret_key`). No hace falta DNS ni autoridad de
-certificados: la dirección se verifica sola (se comprueba en el paso 2).
-
-### Qué hace falta para visitarlo
-Un **cliente Tor** (proxy SOCKS) que resuelva el nombre: el DNS normal no
-conoce `.onion`. Tor Browser es uno, pero no es el único (paso 3).
+**Lo que todavía no sabemos.** Cómo se publica una página en Tor, y sobre todo
+la pregunta que ordena todo lo demás: **¿cómo se accede a un servidor por el
+puerto 80 y el 4242 sin abrir ni el 80 ni el 4242?**
 
 ---
 
-## 3. El camino
+## El camino
 
 ### Paso 1: servir la página con Nginx… pero ¿quién más puede llegar?
 
@@ -161,7 +71,9 @@ servicio deja de estar "oculto" y además ve la IP real del visitante.
 **Probarlo.** Hacemos que Nginx escuche también en la interfaz de red del
 contenedor (rompiendo `nginx.conf` dentro del contenedor en marcha) y lo
 visitamos desde un contenedor puesto a propósito en la red de `ft_onion`
-(`ft_onion_onion_net`: Compose antepone el nombre de la carpeta):
+(`ft_onion_onion_net`: Compose antepone el nombre de la carpeta). En la salida
+de `ss`, la línea del 4242 es un sshd que el contenedor ya trae; de él nos
+ocupamos más adelante.
 
 ```
 $ docker exec ft_onion sh -c 'sed -i "s/listen 127.0.0.1:80 default_server;/&\n        listen $(hostname -i):80;  #BREAK/" /etc/nginx/nginx.conf && nginx -s reload'
@@ -194,8 +106,8 @@ cambiar el existente por `listen 80`: con `nginx -s reload`, `0.0.0.0:80`
 choca con el `127.0.0.1:80` que ya está abierto y Nginx lo rechaza con
 `bind() to 0.0.0.0:80 failed (98: Address already in use)`.)
 
-**Conclusión:** `listen 127.0.0.1:80`. Solo un proceso **del mismo
-contenedor** puede hablar con Nginx, y ese proceso será Tor.
+**Decisión:** `listen 127.0.0.1:80`. Solo un proceso **del mismo contenedor**
+puede hablar con Nginx.
 
 Hay una segunda barrera, independiente: el tester está en **otra red Docker**
 (`tester_net`), así que ni siquiera resuelve el nombre:
@@ -209,18 +121,21 @@ curl: (6) Could not resolve host: ft_onion
 ```
 
 Si alguien juntara las redes, seguiría chocando con `127.0.0.1` (el
-`Couldn't connect` de arriba). **El único camino entre los dos contenedores
-es la red Tor.**
+`Couldn't connect` de arriba). Ahora la pregunta es obvia: si nadie de fuera
+puede hablar con Nginx, **¿cómo llega el visitante?** Hace falta algo dentro
+del mismo contenedor que reciba al visitante y le pase la petición.
 
 ### Paso 2: publicarlo en Tor (`torrc`)
 
-Nginx ya solo escucha en loopback. Ahora hace falta un Tor **en el mismo
-contenedor** que publique el servicio y reenvíe lo que llegue a la dirección
-`.onion` hacia `127.0.0.1`. Eso es `HiddenServicePort`:
+Ese "algo" es un **Tor en el mismo contenedor**. Tor ofrece *servicios
+ocultos* (la dirección `.onion` del enunciado): según el manual, bastan dos
+directivas, una carpeta donde Tor guarda las claves y la dirección
+(`HiddenServiceDir`) y una regla que dice a qué puerto local reenviar lo que
+llegue a la dirección (`HiddenServicePort`):
 
 ```
-HiddenServicePort 80    127.0.0.1:80      # puerto 80 del .onion   -> Nginx
-HiddenServicePort 4242  127.0.0.1:4242    # puerto 4242 del .onion -> sshd (paso 5)
+HiddenServiceDir  /var/lib/ft_onion/tor/hidden_service/
+HiddenServicePort 80    127.0.0.1:80      # puerto 80 del .onion -> Nginx
 ```
 
 Tor crea las claves y la dirección en `HiddenServiceDir` y `entrypoint.sh` la
@@ -233,9 +148,8 @@ $ make onion
 w6yczpfobymvvsprrtyqzhzirad6lenrqszff4yvf2h5cbi7ualmzjid.onion
 ```
 
-**¿De verdad no escucha nada hacia fuera?** Este Tor no es cliente de nadie,
-así que `SocksPort 0`: no ofrece proxy y no abre ningún puerto. Lo que escucha
-el contenedor:
+Hay dirección. Pero seguimos con la pregunta del enunciado: **¿cómo llega un
+visitante si no abrimos nada?** Primera pista: ¿escucha Tor en algún puerto?
 
 ```
 $ docker exec ft_onion ss -tlnp
@@ -245,8 +159,9 @@ LISTEN 0      128        127.0.0.1:4242       0.0.0.0:*    users:(("sshd",pid=17
 LISTEN 0      4096      127.0.0.11:44021      0.0.0.0:*
 ```
 
-Solo Nginx y sshd en loopback (`127.0.0.11` es el DNS interno de Docker). Tor
-no aparece: no escucha. Lo que sí tiene son conexiones **salientes** a relays:
+Solo Nginx y el sshd que ya traía el contenedor, en loopback (`127.0.0.11` es
+el DNS interno de Docker). **Tor no aparece**: no escucha en nada. Entonces,
+¿cómo se le conecta nadie? Miramos las conexiones **establecidas**:
 
 ```
 $ docker exec ft_onion ss -tnp state established | head -3
@@ -255,7 +170,43 @@ Recv-Q Send-Q Local Address:Port    Peer Address:PortProcess
 0      0         172.19.0.2:41932  51.159.195.41:80
 ```
 
-Y desde Docker, ningún puerto publicado:
+Solo hay conexiones **salientes**, a IPs públicas en puertos 993 y 80: son
+**relays**, los servidores voluntarios de la red Tor. Aquí necesitamos la
+teoría mínima de cómo funciona Tor, porque explica lo que acabamos de ver:
+
+- Un cliente Tor no va directo al destino: monta un **circuito de 3 relays** y
+  cifra en **capas** (*onion routing*). El primero (**guard**) sabe quién eres
+  pero no adónde vas; el del medio no sabe ninguna de las dos cosas; cada
+  relay solo quita su capa y ve el siguiente salto.
+- Un **servicio oculto** usa esa misma red al revés. Al arrancar, su Tor elige
+  unos relays como **puntos de introducción** y abre circuitos hasta ellos
+  (son las conexiones salientes que vemos). Después publica un **descriptor**
+  firmado con su clave en unos relays que hacen de directorio (**HSDir**):
+  "para hablar conmigo, pregunta en estos puntos de introducción".
+- El visitante lee el descriptor, elige un relay como **punto de encuentro**
+  (*rendezvous*) y avisa al servicio por un punto de introducción. Visitante y
+  servicio montan cada uno **su propio circuito** hasta el punto de encuentro,
+  que los une. El del visitante tiene 3 saltos y el punto de encuentro es el
+  tercero; el del servicio tiene 4, uno más antes de llegar, porque el punto
+  de encuentro lo ha elegido el visitante (si fuera un relay malicioso,
+  seguiría habiendo 3 relays entre él y el servicio).
+
+```
+visitante ─ G ─ M ─ RP ─ M ─ M ─ G ─ servicio      G guard · M middle · RP rendezvous
+```
+
+Resultado: **6 relays** entre los dos, cifrado de extremo a extremo y
+**ningún exit**: el tráfico nunca sale a internet.
+
+Eso responde a la pregunta del enunciado: el Tor del servicio **solo hace
+conexiones salientes**, y los visitantes llegan **por esos mismos circuitos**,
+que el servicio ha abierto él mismo. No hay nada escuchando hacia fuera: ni se
+puede escanear ni hay que abrir nada en el router o el firewall. Los "puertos
+80 y 4242" son puertos **de la dirección `.onion`**, no de la máquina.
+
+Por eso este Tor no necesita ofrecer nada a nadie: `SocksPort 0` (sin proxy,
+sin puerto). Y desde Docker, ningún puerto publicado y ninguna herramienta de
+firewall instalada:
 
 ```
 $ docker port ft_onion
@@ -268,9 +219,16 @@ no firewall tool installed
 (`docker port` no imprime nada.) `make status` reúne `docker compose ps`,
 `docker port` y `ss -tln` en un solo comando.
 
-**¿La dirección es de verdad la clave pública?** Decodificamos la dirección
-en el tester y la comparamos con la clave que Tor guardó en el servicio (los
-últimos 32 bytes de `hs_ed25519_public_key`):
+**¿Qué es la dirección?** Tiene 56 caracteres y el enunciado dice que es "algo
+.onion". Un `.onion` v3 es **base32** (5 bits por carácter = 35 bytes):
+
+- **32 bytes**: la **clave pública** ed25519 del servicio,
+- **2 bytes**: checksum (detecta errores al escribirla),
+- **1 byte**: versión (`3`).
+
+Si es verdad, la dirección **es** la clave pública. Lo comprobamos
+decodificándola en el tester y comparándola con la clave que Tor guardó en el
+servicio (los últimos 32 bytes de `hs_ed25519_public_key`):
 
 ```
 $ docker exec -i ft_onion_tester sh -c 'python3 - "$(onion)"' <<'PY'
@@ -293,11 +251,13 @@ b7b02cbcae0e195ac9f18cf10c9f288807e591b184b252f3152e8fd1051fa016
 ```
 
 Coinciden. El checksum son los 2 primeros bytes de
-`SHA3-256(".onion checksum" + clave + versión)`.
+`SHA3-256(".onion checksum" + clave + versión)`. Consecuencia: nadie puede
+suplantar el servicio sin la clave privada (`hs_ed25519_secret_key`), y no
+hace falta DNS ni autoridad de certificados: la dirección se verifica sola.
 
 **¿Dónde guardar las claves?** Si `DataDirectory` estuviera en la capa del
 contenedor, cada contenedor nuevo generaría otra clave = **otra dirección**.
-Por eso está en el volumen `onion_data` (`/var/lib/ft_onion`). Y Tor es
+Por eso lo ponemos en el volumen `onion_data` (`/var/lib/ft_onion`). Y Tor es
 exigente con esa carpeta. En un contenedor de usar y tirar (sin el volumen):
 
 ```
@@ -327,8 +287,7 @@ carpeta, hace `chown debian-tor` y `chmod 700`.
 | `DataDirectory /var/lib/ft_onion/tor` | Estado y claves en el volumen persistente: misma dirección al recrear el contenedor. |
 | `SocksPort 0` | Este Tor no es cliente de nadie: **no escucha en ningún puerto**. |
 | `HiddenServiceDir .../hidden_service/` | Donde Tor genera `hostname` y las claves (`hs_ed25519_secret_key`: quien la tenga es dueño de la dirección). |
-| `HiddenServicePort 80 127.0.0.1:80`, `4242 127.0.0.1:4242` | Puerto del `.onion` → servicio en loopback. |
-| `HiddenServiceMaxStreams 64` + `...CloseCircuit 1` | Límite de conexiones por circuito; si un circuito lo supera, se cierra (anti-DoS). |
+| `HiddenServicePort 80 127.0.0.1:80` | Puerto del `.onion` → servicio en loopback. |
 | `Log notice stdout` | Logs en `docker logs ft_onion`. |
 
 La versión 3 es la única que admite Tor actualmente, así que no hace falta
@@ -336,9 +295,11 @@ La versión 3 es la única que admite Tor actualmente, así que no hace falta
 
 ### Paso 3: visitarlo (aquí entra la herramienta de evaluación)
 
-Para visitar el `.onion` hace falta un **cliente Tor**. El enunciado obliga a
-no instalar nada en la máquina de evaluación, así que el cliente va en otro
-contenedor: `ft_onion_tester`. Su `torrc` es el contrario del servicio:
+Hay dirección, pero ¿se puede abrir? Para visitar el `.onion` hace falta un
+**cliente Tor** (proxy SOCKS) que resuelva el nombre: el DNS normal no conoce
+`.onion`. Tor Browser es uno, pero el enunciado nos obliga a no instalar nada
+en la máquina de evaluación, así que el cliente va en otro contenedor:
+`ft_onion_tester`. Su `torrc` es el contrario del servicio:
 `SocksPort 0.0.0.0:9050` (proxy SOCKS) y ningún servicio oculto. Docker
 publica ese 9050 en `127.0.0.1` del anfitrión, así que se puede usar desde
 fuera. Tres intentos desde el anfitrión:
@@ -401,6 +362,9 @@ Accept-Ranges: bytes
   tengan el proxy (`ERR_BLOCKED_BY_CLIENT`). Esto se comprobó a mano en los
   navegadores; no hay comando que lo reproduzca.
 
+La página ya se ve, y esas cabeceras (`X-Frame-Options`, CSP…) no salieron de
+la nada: el siguiente paso es mirar el servidor con ojos de atacante.
+
 ### Paso 4: endurecer Nginx (qué ve y qué intenta un visitante)
 
 Ya funciona. Ahora, mirando con ojos de atacante: **qué información da** y
@@ -449,10 +413,10 @@ $ docker exec ft_onion sh -c "sed -i 's|root  /;|root  /var/www/ft_onion;|' /etc
 2026/12/12 12:58:06 [notice] 382#382: signal process started
 ```
 
-Conclusión: `root /var/www/ft_onion` con `try_files $uri $uri/ =404` (solo
-existe `index.html`), Nginx rechaza salir de `root` con 400, y `location ~ /\.
-{ deny all; }` da 403 a cualquier archivo oculto (`.git`, `.htaccess`…),
-exista o no.
+Decisión: `root /var/www/ft_onion` con `try_files $uri $uri/ =404` (solo
+existe `index.html`), Nginx rechaza salir de `root` con 400, y
+`location ~ /\. { deny all; }` da 403 a cualquier archivo oculto (`.git`,
+`.htaccess`…), exista o no.
 
 **Métodos que no sean de lectura.** Una página estática solo necesita `GET` y
 `HEAD`. La regla `if ($request_method !~ ^(GET|HEAD)$) { return 405; }`
@@ -480,28 +444,37 @@ ningún archivo. **Una prueba solo vale si da KO cuando la regla falta.**
 haría que el navegador saliera de Tor o hablara con terceros y podría
 desanonimizar al visitante. Por eso `index.html` es **un único archivo sin
 JavaScript ni recursos externos**, y la CSP (`default-src 'none'`) lo impone
-aunque alguien añadiera uno.
+aunque alguien añadiera uno. (Es una precaución de diseño: no hemos probado
+un navegador cargando un recurso externo.)
 
 **Conclusión: `nginx.conf`.**
 
 | Parte | Problema que resuelve |
 |---|---|
 | `listen 127.0.0.1:80 default_server` + `server_name _` | Solo Tor llega (paso 1). Responde a cualquier `Host` (el `.onion` o `localhost:8081`). |
-| `user www-data` | Los procesos que atienden peticiones no son root. |
+| `user www-data` | Los procesos que atienden peticiones no son root (precaución, no observado). |
 | `server_tokens off` | No anunciar la versión. |
-| `access_log /dev/stdout` | Logs en `docker logs`. Todas las IPs son `127.0.0.1`: el servidor **no conoce a sus visitantes**. |
-| `client_max_body_size 1k`, timeouts | Una página estática no necesita recibir datos. Limita abusos. |
-| `nosniff`, `X-Frame-Options DENY`, `Referrer-Policy no-referrer`, CSP | No adivinar tipos, no incrustarse en otra web, no filtrar de dónde vienes, ningún recurso externo. |
+| `access_log /dev/stdout` | Logs en `docker logs`. Todas las IPs son `127.0.0.1`: el servidor **no conoce a sus visitantes** (en el paso 1, sin Tor, el log sí tenía la IP del visitante). |
+| `client_max_body_size 1k`, timeouts | Una página estática no necesita recibir datos. Limita abusos (precaución, no observado). |
+| `nosniff`, `X-Frame-Options DENY`, `Referrer-Policy no-referrer`, CSP | No adivinar tipos, no incrustarse en otra web, no filtrar de dónde vienes, ningún recurso externo (cabeceras vistas en el paso 3; su efecto en un navegador no se ha probado). |
 | `if ($request_method ...) { return 405; }` | Solo lectura, comprobado antes de buscar archivos. |
 | `try_files $uri $uri/ =404`, `location ~ /\. { deny all; }` | Solo `index.html`; nunca archivos ocultos. |
 
 ### Paso 5: SSH en el 4242 (bonus: fortificarlo)
 
-El mismo patrón que con Nginx: sshd en loopback y
-`HiddenServicePort 4242 127.0.0.1:4242`. Pero antes de configurar nada,
-¿qué haría un sshd **sin configurar**? `sshd -T -f /dev/null` imprime los
-valores por defecto (en un contenedor de usar y tirar, que necesita claves de
-host para arrancar):
+El mismo patrón que con Nginx: sshd escuchando solo en loopback, y en el
+`torrc` una segunda regla que lo publique:
+
+```
+HiddenServicePort 4242  127.0.0.1:4242    # puerto 4242 del .onion -> sshd
+```
+
+Cualquiera que conozca la dirección `.onion` llega a ese puerto desde
+cualquier sitio y de forma anónima. Y como por Tor todos llegan como
+`127.0.0.1`, no se puede filtrar nada por IP: **toda la protección tiene que
+vivir en `sshd_config`**. Pero antes de configurar nada, ¿qué haría un sshd
+**sin configurar**? `sshd -T -f /dev/null` imprime los valores por defecto (en
+un contenedor de usar y tirar, que necesita claves de host para arrancar):
 
 ```
 $ docker run --rm ft_onion sh -c 'ssh-keygen -A >/dev/null && sshd -T -f /dev/null' | grep -E '^(port|listenaddress|permitrootlogin|passwordauthentication|kbdinteractiveauthentication|allowtcpforwarding|x11forwarding|maxauthtries|logingracetime|ciphers|kexalgorithms|macs|hostkeyalgorithms) '
@@ -526,6 +499,21 @@ contraseñas, root puede entrar con clave, permite túneles TCP, admite
 algoritmos antiguos. Los vamos cerrando uno a uno y comprobando cada cierre
 **a través de Tor**, desde el tester, como un cliente real.
 
+**Alcance de red.** Lo primero, lo mismo que con Nginx: `Port 4242`,
+`ListenAddress 127.0.0.1` y `AddressFamily inet` (solo loopback y solo IPv4,
+para no dejar un `[::]:4242`). Lo comprobamos con lo que de verdad escucha:
+
+```
+$ docker exec ft_onion ss -tln
+State  Recv-Q Send-Q Local Address:Port  Peer Address:PortProcess
+LISTEN 0      128        127.0.0.1:4242       0.0.0.0:*
+LISTEN 0      511        127.0.0.1:80         0.0.0.0:*
+LISTEN 0      4096      127.0.0.11:38845      0.0.0.0:*
+```
+
+Ningún `[::]:4242` ni `0.0.0.0:4242`: el sshd solo se alcanza a través del
+`.onion`.
+
 **El punto de partida: el login bueno funciona.**
 
 ```
@@ -540,15 +528,31 @@ onion
 
 (`BatchMode=yes`: nunca preguntar nada, fallar en su lugar. Para una sesión
 interactiva: `make ssh`, que es `docker exec -it ft_onion_tester onion-ssh`.)
-El tester entra con la clave `/shared/id_ed25519`, que `entrypoint.sh` del
-servicio genera en el primer arranque y autoriza para el usuario `onion`.
 
-#### 5.1 Alcance de red
-Por defecto escucha en `0.0.0.0:22` y `[::]:22`. → `Port 4242`,
-`ListenAddress 127.0.0.1`, `AddressFamily inet`: solo loopback, solo IPv4,
-solo a través del `.onion` (comprobado con `ss` en el paso 2).
+Un momento: el comando no dijo ni puerto, ni usuario, ni clave, ni cómo cruzar
+Tor. **¿Qué archivo configura qué?** Hay dos, y se confunden fácilmente.
+`sshd_config` (la `d` es de *daemon*) dice **quién puede entrar y cómo** en el
+servidor: ahí está todo el endurecimiento. `tester/ssh_config` solo dice
+**cómo se conecta el evaluador** y no endurece nada. Se ve preguntando al
+cliente qué configuración usa de verdad para esa dirección (`ssh -G` imprime la
+del **cliente**; la del servidor es la que vamos a tocar):
 
-#### 5.2 Contraseñas → fuerza bruta
+```
+$ docker exec ft_onion_tester sh -c 'ssh -G "$(onion)" 2>/dev/null' | grep -E '^(user|port|identityfile|proxycommand) '
+user onion
+port 4242
+identityfile /shared/id_ed25519
+proxycommand nc -X 5 -x 127.0.0.1:9050 %h %p
+```
+
+Por eso el cliente entra con la clave `/shared/id_ed25519`, que
+`entrypoint.sh` del servicio genera en el primer arranque y autoriza para el
+usuario `onion`. (Dentro de `ft_onion` también existe `/etc/ssh/ssh_config`,
+pero es el archivo por defecto de Debian que viene con el paquete del cliente,
+no forma parte del proyecto.)
+
+#### 5.1 Contraseñas → fuerza bruta
+
 Por defecto `passwordauthentication yes`. Si sshd ofreciera contraseña, el
 cliente lo vería en la lista de métodos. Rompiéndolo:
 
@@ -566,7 +570,8 @@ fuerza bruta posible. En el log del servidor (`docker logs ft_onion`):
 `Connection closed by authenticating user onion 127.0.0.1 port … [preauth]`.
 → `AuthenticationMethods publickey`, `PasswordAuthentication no`,
 `KbdInteractiveAuthentication no`, `PermitEmptyPasswords no`, y
-`UsePAM no` (sin PAM no hay otros caminos de autenticación).
+`UsePAM no` (sin PAM no hay otros caminos de autenticación; precaución, no
+hemos probado una configuración con PAM).
 
 Segunda capa: aunque se activaran las contraseñas, **la cuenta no tiene**.
 El `Dockerfile` pone `*` en `/etc/shadow`:
@@ -593,8 +598,10 @@ $ docker exec ft_onion chage -d 20796 onion
 último cambio, en días desde 1970; `usermod` la actualiza y `chage -d` la deja
 como estaba. Es la fecha de construcción de la imagen: varía.)
 
-#### 5.3 Root
+#### 5.2 Root
+
 Por defecto `permitrootlogin without-password`: root puede entrar con clave.
+¿Entra?
 
 ```
 $ docker exec ft_onion_tester onion-ssh -o BatchMode=yes -l root -- true 2>&1 | tail -1
@@ -605,10 +612,14 @@ User root from 127.0.0.1 not allowed because not listed in AllowUsers
 
 → `AllowUsers onion` (lista blanca: cualquier otro usuario, rechazado aunque
 exista) y `PermitRootLogin no`. Además root no tiene clave autorizada: son
-tres capas, por eso no hay un solo cambio que haga fallar esta prueba.
+tres capas, por eso no hay un solo cambio que haga fallar esta prueba (el log
+muestra la lista blanca, que es la primera en actuar).
 
-#### 5.4 Fuerza bruta y DoS, y por qué no fail2ban
-La reacción habitual sería fail2ban: banear IPs que fallan. Mirando el log:
+#### 5.3 Fuerza bruta y DoS, y por qué no fail2ban
+
+Sin contraseñas no hay fuerza bruta de credenciales, pero sí se puede **inundar**
+el servicio. La reacción habitual sería fail2ban: banear IPs que fallan.
+Mirando el log:
 
 ```
 $ docker logs ft_onion 2>&1 | grep -E '"GET / |Accepted publickey' | tail -3
@@ -618,7 +629,8 @@ Accepted publickey for onion from 127.0.0.1 port 38124 ssh2: ED25519 SHA256:Im5K
 ```
 
 Por Tor **todo** llega desde `127.0.0.1`: banear por IP bloquearía a todo el
-mundo. La protección tiene que ser por conexión:
+mundo. La protección tiene que ser **por conexión**. Esta es la configuración
+efectiva:
 
 ```
 $ docker exec ft_onion sh -c "sshd -T | grep -iE 'maxauthtries|logingracetime|maxsessions|maxstartups'"
@@ -629,18 +641,52 @@ maxstartups 3:50:10
 persourcemaxstartups none
 ```
 
-| Directiva | Por defecto → aquí |
-|---|---|
-| `MaxAuthTries 3` | 6 → 3 intentos por conexión. |
-| `LoginGraceTime 20` | 120 s → 20 s para autenticarse. |
-| `MaxSessions 2` | Sesiones por conexión. |
-| `MaxStartups 3:50:10` | Con más de 3 conexiones sin autenticar, descarta el 50 % de las nuevas; con 10, todas. |
+Hasta aquí es solo leer valores. ¿Hacen algo? Lo provocamos desde dentro del
+contenedor (no hace falta Tor: lo que importa es lo que hace sshd con muchas
+conexiones). Abrimos 25 conexiones TCP al 4242 que **no se autentican**: se
+quedan quietas con el saludo recibido, como haría un atacante lento:
 
-Y en el lado de Tor, `HiddenServiceMaxStreams` (paso 2). (Estos límites se
-comprueban leyendo la configuración efectiva; no se han provocado con un
-ataque real.)
+```
+$ docker exec ft_onion bash -c 'for i in $(seq 1 25); do ( exec 3<>/dev/tcp/127.0.0.1/4242; sleep 8 ) & done; sleep 3; ss -tn state established "( sport = :4242 )" | tail -n +2 | wc -l; wait'
+9
+$ docker logs --since 30s ft_onion 2>&1 | grep -c "past MaxStartups"
+16
+$ docker logs --since 30s ft_onion 2>&1 | grep -E "MaxStartups|Timeout" | head -4
+beginning MaxStartups throttling
+drop connection #3 from [127.0.0.1]:38930 on [127.0.0.1]:4242 past MaxStartups
+drop connection #6 from [127.0.0.1]:38966 on [127.0.0.1]:4242 past MaxStartups
+drop connection #6 from [127.0.0.1]:38982 on [127.0.0.1]:4242 past MaxStartups
+```
 
-#### 5.5 Túneles: usar el servidor como trampolín
+De 25 conexiones sin autenticar, sshd mantiene 9 y descarta 16. Así
+funciona `MaxStartups 3:50:10` (*inicio:tasa:máximo*): hasta 3 conexiones sin
+autenticar no se descarta ninguna; al llegar a la cuarta, cada conexión nueva
+se descarta con probabilidad **50 %**, y esa probabilidad **sube
+linealmente** hasta el **100 %** cuando hay 10 sin autenticar. Por eso entran
+9 (no 3 ni 10: el descarte es aleatorio) y el resto cae. El número tras `#`
+del log es cuántas había pendientes.
+
+Queda `LoginGraceTime 20`: ¿cuánto aguanta una conexión que no dice nada?
+Medimos con la hora antes y después:
+
+```
+$ docker exec ft_onion bash -c 'exec 3<>/dev/tcp/127.0.0.1/4242; head -c 21 <&3; echo; date +%T; timeout 30 cat <&3 >/dev/null; date +%T'
+SSH-2.0-OpenSSH_9.2p1
+19:33:51
+19:34:11
+```
+
+20 segundos exactos y sshd corta. El valor por defecto eran 120 s.
+
+Lo que **no** hemos provocado: `MaxAuthTries 3` (por defecto 6) y
+`MaxSessions 2` (sesiones por conexión) se quedan como valores leídos de la
+configuración efectiva, y `HiddenServiceMaxStreams 64` con
+`HiddenServiceMaxStreamsCloseCircuit 1` en el `torrc` (límite de conexiones
+por circuito; si un circuito lo supera, se cierra) es una precaución anti-DoS
+del lado de Tor, tomada del manual.
+
+#### 5.4 Túneles: usar el servidor como trampolín
+
 Por defecto `allowtcpforwarding yes`. ¿Qué significa? Con una cuenta SSH se
 podría llegar a cualquier cosa que el servidor alcance, por ejemplo al Nginx
 de loopback. Rompiéndolo (`-W` conecta la entrada/salida de ssh a un destino
@@ -664,16 +710,32 @@ $ docker exec ft_onion_tester onion-ssh -o BatchMode=yes -o ExitOnForwardFailure
 Error: remote port forwarding failed for listen port 9999
 ```
 
-→ `DisableForwarding yes`: una sola directiva que desactiva X11, agente, TCP,
-StreamLocal y túnel `tun`, y **anula** cualquier otra opción de reenvío. Ojo
-al leer `sshd -T`: sigue mostrando `allowtcpforwarding yes` (el valor por
-defecto), pero junto a `disableforwarding yes`, que manda. Tampoco se habilita
+→ `DisableForwarding yes`: según el manual desactiva el reenvío de **X11, del
+agente, TCP y StreamLocal**, y **anula** cualquier otra opción de reenvío.
+Ojo al leer `sshd -T`: sigue mostrando `allowtcpforwarding yes` (el valor por
+defecto), pero junto a `disableforwarding yes`, que manda. El reenvío de
+dispositivos `tun` **no** lo cubre `DisableForwarding`: lo controla
+`PermitTunnel`, cuyo valor por defecto es `no`, y así sale en el contenedor
+(no hemos intentado levantar un túnel `tun`, que requiere privilegios en el
+cliente):
+
+```
+$ docker exec ft_onion sh -c "sshd -T | grep -iE '^(permittunnel|disableforwarding|allowstreamlocalforwarding|gatewayports)'"
+gatewayports no
+permittunnel no
+disableforwarding yes
+allowstreamlocalforwarding yes
+```
+
+(`allowstreamlocalforwarding yes` es igual de engañoso que
+`allowtcpforwarding yes`: lo manda `disableforwarding`.) Tampoco habilitamos
 el subsistema **sftp**: solo shell, menos superficie.
 
-#### 5.6 Criptografía
+#### 5.5 Criptografía
+
 La lista por defecto (arriba) incluye modos CTR, MAC `hmac-sha1` y sin
 *encrypt-then-MAC*, ECDH con curvas NIST, Diffie-Hellman clásico y claves de
-host RSA/ECDSA. Se deja solo lo moderno:
+host RSA/ECDSA. Dejamos solo lo moderno:
 
 ```
 $ docker exec ft_onion sh -c "sshd -T | grep -E '^(ciphers|macs|kexalgorithms|hostkeyalgorithms) '"
@@ -728,14 +790,8 @@ valores por defecto): esa prueba no podía fallar. En cambio `aes128-ctr` entra
 eso la prueba del tester usa `aes128-ctr`, y su *Break it* es justo borrar esa
 línea.
 
-| Directiva | Qué deja |
-|---|---|
-| `KexAlgorithms` | `sntrup761x25519` (híbrido clásico + **post-cuántico**) y `curve25519`. |
-| `Ciphers` | `chacha20-poly1305`, `aes-gcm`: los tres **AEAD** (cifran y autentican a la vez). |
-| `MACs` | Solo `-etm` (*encrypt-then-MAC*). |
-| `HostKeyAlgorithms`, `PubkeyAcceptedAlgorithms` | Solo `ssh-ed25519`. |
-
-**¿Por qué `ssh -m hmac-sha1` conecta?**
+¿Y los MACs? Si limitamos los MAC a `-etm`, ¿por qué `ssh -m hmac-sha1`
+conecta?
 
 ```
 $ docker exec ft_onion_tester onion-ssh -v -o BatchMode=yes -m hmac-sha1 -- true 2>&1 | grep -E "MAC:|Authenticated"
@@ -746,9 +802,11 @@ Authenticated to w6yczpfobymvvsprrtyqzhzirad6lenrqszff4yvf2h5cbi7ualmzjid.onion 
 
 No se acepta un MAC débil: se negocia un cifrado AEAD, que no usa MAC aparte
 (`MAC: <implicit>`). Con los cifrados permitidos, la línea `MACs` no se llega
-a usar nunca.
+a usar nunca; la dejamos como cinturón de seguridad por si alguien añade un
+cifrado no AEAD.
 
-#### 5.7 La identidad del servidor (clave de host)
+#### 5.6 La identidad del servidor (clave de host)
+
 El cliente recuerda la clave del servidor la primera vez (`known_hosts`). Si
 cambia, ssh se niega a conectar, porque es justo lo que se vería en un ataque
 *man-in-the-middle*. Simulándolo con un `known_hosts` temporal que tiene otra
@@ -791,44 +849,91 @@ $ docker exec ft_onion ssh-keygen -lf /var/lib/ft_onion/ssh/ssh_host_ed25519_key
 ```
 
 Ninguna `ssh_host_*` en `/etc/ssh`, y la huella del volumen es la que recibe
-el cliente. Que sobrevive a recrear el contenedor se comprueba en el paso 6.
+el cliente. Que sobrevive a recrear el contenedor lo comprobamos en el paso 6.
 
-#### 5.8 El resto: permisos, sesión, información
-- `StrictModes yes`: sshd rechaza la clave si `~/.ssh` o `authorized_keys`
-  los puede escribir otro usuario. Por eso `entrypoint.sh` los crea 700/600 y
-  del usuario `onion`:
+#### 5.7 Permisos de las claves y registro
 
-  ```
-  $ docker exec ft_onion ls -la /home/onion/.ssh
-  total 12
-  drwx------ 2 onion onion 4096 Dec 12 11:10 .
-  drwxr-xr-x 1 onion onion 4096 Dec 12 11:10 ..
-  -rw------- 1 onion onion   91 Dec 12 11:10 authorized_keys
-  ```
+Dos directivas más con observación detrás.
 
-- `ClientAliveInterval 300` + `ClientAliveCountMax 2`: sesión sin respuesta →
-  se cierra a los 10 minutos.
-- `PermitUserEnvironment no`, `PermitUserRC no`: el usuario no puede alterar
-  el entorno con el que sshd lanza su sesión.
-- `HostbasedAuthentication no`, `IgnoreRhosts yes`: métodos antiguos de
-  confianza entre máquinas, desactivados.
-- `DebianBanner no`: la identificación dice `OpenSSH_9.2p1`, sin la versión
-  de Debian (se ve en la salida de `-v` de 5.6).
-- `Banner`: el aviso legal que sale antes de autenticar.
-- `LogLevel VERBOSE`: registra la **huella de la clave** usada en cada login
-  (las líneas `Accepted publickey … SHA256:Im5K…` de 5.4). Es la del
-  evaluador:
+**`StrictModes yes`.** sshd rechaza la clave si `~/.ssh` o `authorized_keys`
+los puede escribir otro usuario. Lo provocamos abriendo los permisos de
+`~/.ssh` del usuario `onion` (salida de esta ejecución, dirección
+`o6zkc…rsid.onion`):
 
-  ```
-  $ docker exec ft_onion_tester ssh-keygen -lf /shared/id_ed25519.pub
-  256 SHA256:Im5KkVIj6ojgAUiWX8iln8Agcq+fbERE8rEVKl7h7WM evaluator (ED25519)
-  ```
+```
+$ docker exec ft_onion chmod 777 /home/onion/.ssh
+$ docker exec ft_onion_tester onion-ssh -o BatchMode=yes -- true 2>&1 | tail -1
+onion@o6zkcz2hrzb3ycncehpph3sujt7kon3s2odafdq7xbiqsworreynrsid.onion: Permission denied (publickey).
+$ docker logs --since 1m ft_onion 2>&1 | grep -i "bad ownership"
+Authentication refused: bad ownership or modes for directory /home/onion/.ssh
+$ docker exec ft_onion chmod 700 /home/onion/.ssh
+$ docker exec ft_onion_tester onion-ssh -o BatchMode=yes -- whoami 2>&1 | tail -1
+onion
+```
 
-#### 5.9 Visto en conjunto: el orden en que sshd aplica las capas
-Cualquiera que conozca la dirección `.onion` llega al 4242, desde cualquier
-sitio y de forma anónima. Y como por Tor todos llegan como `127.0.0.1`, no se
-puede filtrar nada por IP: **toda la protección vive en `sshd_config`**. Una
-conexión atraviesa las capas de 5.1–5.8 en este orden:
+Por eso `entrypoint.sh` crea `~/.ssh` y `authorized_keys` con 700/600 y del
+usuario `onion`:
+
+```
+$ docker exec ft_onion ls -la /home/onion/.ssh
+total 12
+drwx------ 2 onion onion 4096 Dec 12 11:10 .
+drwxr-xr-x 1 onion onion 4096 Dec 12 11:10 ..
+-rw------- 1 onion onion   91 Dec 12 11:10 authorized_keys
+```
+
+**`LogLevel VERBOSE`.** En 5.3 el log tenía `Accepted publickey … SHA256:Im5K…`:
+¿de quién es esa huella? Es la de la clave del evaluador:
+
+```
+$ docker exec ft_onion_tester ssh-keygen -lf /shared/id_ed25519.pub
+256 SHA256:Im5KkVIj6ojgAUiWX8iln8Agcq+fbERE8rEVKl7h7WM evaluator (ED25519)
+```
+
+Es decir, el log dice **qué clave** entró, no solo qué usuario. Pero ¿lo da
+`VERBOSE` o ya el nivel por defecto? Bajamos a `INFO` y repetimos un login
+bueno y un intento de root (salida de la ejecución `o6zkc…`; la huella es la
+del evaluador de ese volumen):
+
+```
+$ docker exec ft_onion sh -c 'cp /etc/ssh/sshd_config /etc/ssh/sshd_config.orig; sed -i "s/^LogLevel VERBOSE/LogLevel INFO/" /etc/ssh/sshd_config && sshd -t && kill -HUP $(cat /run/sshd.pid)'
+$ docker logs --since 30s ft_onion 2>&1 | tail -4
+Accepted publickey for onion from 127.0.0.1 port 50530 ssh2: ED25519 SHA256:fBrcZVfr128YKFzA5qxBbcSil4Ly9BOO+N6eam2Pvyg
+Received disconnect from 127.0.0.1 port 50530:11: disconnected by user
+Disconnected from user onion 127.0.0.1 port 50530
+User root from 127.0.0.1 not allowed because not listed in AllowUsers
+$ docker exec ft_onion sh -c 'mv /etc/ssh/sshd_config.orig /etc/ssh/sshd_config && kill -HUP $(cat /run/sshd.pid)'
+$ docker logs --since 20s ft_onion 2>&1 | tail -8
+Accepted publickey for onion from 127.0.0.1 port 50546 ssh2: ED25519 SHA256:fBrcZVfr128YKFzA5qxBbcSil4Ly9BOO+N6eam2Pvyg
+User child is on pid 129
+Starting session: command for onion from 127.0.0.1 port 50546 id 0
+Received disconnect from 127.0.0.1 port 50546:11: disconnected by user
+Disconnected from user onion 127.0.0.1 port 50546
+Connection from 127.0.0.1 port 50552 on 127.0.0.1 port 4242 rdomain ""
+User root from 127.0.0.1 not allowed because not listed in AllowUsers
+Connection closed by invalid user root 127.0.0.1 port 50552 [preauth]
+```
+
+La huella ya sale en `INFO`: la ventaja observable de `VERBOSE` es que
+registra **cada conexión** (`Connection from …`), el inicio de cada sesión y el
+cierre `Connection closed by invalid user … [preauth]`: más rastro de los
+intentos fallidos, que son los que interesan en un servicio anónimo. Lo
+dejamos en `VERBOSE`.
+
+**Directivas de precaución, sin observación propia** (vienen del manual o de
+buenas prácticas y no las hemos provocado): `ClientAliveInterval 300` +
+`ClientAliveCountMax 2` (sesión que no responde, cerrada a los 10 minutos),
+`PermitUserEnvironment no` y `PermitUserRC no` (el usuario no altera el
+entorno con el que sshd lanza su sesión), `HostbasedAuthentication no` e
+`IgnoreRhosts yes` (métodos antiguos de confianza entre máquinas),
+`TCPKeepAlive no`, `Compression no`. `Banner` es el aviso legal que vimos en
+el login bueno. `DebianBanner no` hace que la identificación sea
+`OpenSSH_9.2p1` (visible en la salida de `-v` de 5.5), sin añadir la versión
+del paquete de Debian; no la hemos comparado con el valor por defecto.
+
+#### Conclusión: `sshd_config`
+
+Una conexión atraviesa las capas que hemos ido cerrando en este orden:
 
 ```
 cliente ──► Tor ──► sshd 127.0.0.1:4242
@@ -842,19 +947,30 @@ cliente ──► Tor ──► sshd 127.0.0.1:4242
                                            ClientAlive 300 × 2, MaxSessions 2           sesión inactiva cerrada a los 10 min
 ```
 
-El orden explica los resultados de 5.6: un cifrado débil se rechaza en la capa
+El orden explica los resultados de 5.5: un cifrado débil se rechaza en la capa
 2, **antes** de mirar siquiera el usuario o la clave. Por eso el log dice
 `Unable to negotiate` y no `Connection closed by authenticating user`.
 
+| Directiva | Problema que resuelve | Visto en |
+|---|---|---|
+| `Port 4242`, `ListenAddress 127.0.0.1`, `AddressFamily inet` | Solo loopback, solo IPv4, solo a través del `.onion`. | `ss`, intro del paso 5 |
+| `AuthenticationMethods publickey`, `PasswordAuthentication no`, `KbdInteractiveAuthentication no`, `PermitEmptyPasswords no`, `UsePAM no` | Sin contraseñas no hay fuerza bruta. | 5.1 (`UsePAM`: precaución) |
+| Cuenta `onion` con `*` en `/etc/shadow` | Aunque se activaran contraseñas, no hay ninguna. | 5.1 |
+| `AllowUsers onion`, `PermitRootLogin no` | Root y cualquier otro usuario, fuera. | 5.2 |
+| `MaxStartups 3:50:10`, `LoginGraceTime 20` | Inundación de conexiones sin autenticar y clientes lentos. | 5.3 (provocado) |
+| `MaxAuthTries 3`, `MaxSessions 2`, `HiddenServiceMaxStreams 64` | Límites por conexión y por circuito. | 5.3 (no provocado) |
+| `DisableForwarding yes` (+ `PermitTunnel no` por defecto), sin sftp | Sin túneles ni trampolín. | 5.4 |
+| `KexAlgorithms`, `Ciphers`, `MACs`, `HostKeyAlgorithms`, `PubkeyAcceptedAlgorithms` | Solo criptografía moderna (`sntrup761x25519` híbrido post-cuántico, AEAD, `-etm`, ed25519). | 5.5 |
+| `HostKey` en el volumen, creada en el primer arranque | Identidad estable y privada; sin avisos de MITM. | 5.6 |
+| `StrictModes yes` | Sin claves en carpetas escribibles por otros. | 5.7 |
+| `LogLevel VERBOSE`, `Banner`, `DebianBanner no` | Rastro de conexiones, aviso legal, sin versión de Debian. | 5.7 |
+| `ClientAlive*`, `PermitUserEnvironment no`, `PermitUserRC no`, `HostbasedAuthentication no`, `IgnoreRhosts yes` | Higiene de sesión y métodos antiguos. | 5.7 (precaución, no observado) |
+
 ### Paso 6: empaquetarlo (`Dockerfile`, `entrypoint.sh`, Compose)
 
-**Por qué Docker** (el enunciado pide justificarlo): en la máquina de
-evaluación no se puede instalar nada, y con Docker todo (incluido el cliente
-Tor de pruebas) va dentro de las imágenes; es reproducible
-(`make clean && make up` en cualquier máquina) y no toca el anfitrión (ni
-paquetes, ni firewall, ni puertos).
-
-Meter Nginx, sshd y Tor en un contenedor plantea problemas propios:
+Hasta ahora hemos tocado cosas dentro de un contenedor en marcha. Para
+entregarlo hay que hacer que **arranque solo y bien**. Meter Nginx, sshd y Tor
+en un contenedor plantea problemas propios:
 
 **Tres procesos y un solo contenedor.** Docker vigila un proceso, el 1. Si
 Tor muriera y el contenedor siguiera "Up", el servicio estaría caído sin que
@@ -923,23 +1039,26 @@ Authenticated to w6yczpfobymvvsprrtyqzhzirad6lenrqszff4yvf2h5cbi7ualmzjid.onion 
 ```
 
 La clave de host es la misma y el `known_hosts` del tester la acepta sin
-aviso. Aquí respondió en 7 s; repitiendo exactamente lo mismo unos minutos
-después, `reachable after 321s`. **Varía mucho** (el README habla de hasta
-unos 4 minutos tras un reinicio): la dirección es la misma, pero los puntos de
+aviso. Aquí respondió en 7 s. Repitiendo exactamente lo mismo en otras
+ocasiones hemos medido **321 s** (en la ejecución `w6ycz…`) y **44 s** (en la
+ejecución `o6zkc…`, con la misma clave de host verificada). **Varía mucho**,
+de segundos a más de 5 minutos: la dirección es la misma, pero los puntos de
 introducción son nuevos, y hasta que Tor publica el descriptor nuevo la red
-solo conoce el viejo, que apunta a puntos que ya no existen. Solo
-`make clean` (borra los volúmenes) cambia la dirección.
+solo conoce el viejo, que apunta a puntos que ya no existen (esta explicación
+es la del funcionamiento de Tor del paso 2; no hemos mirado el descriptor
+para confirmarla). Solo `make clean` (borra los volúmenes) cambia la
+dirección.
 
 **Conclusión: los archivos de empaquetado.**
 
 - `Dockerfile`: `debian:bookworm-slim`; `nginx`, `tor`, `openssh-server` e
   `iproute2` (para `ss`) con `--no-install-recommends`; usuario `onion` con
-  contraseña `*` (5.2); borra el sitio por defecto de Nginx y las claves de
-  host del paquete (5.7); copia los 4 entregables y el entrypoint. **Sin
+  contraseña `*` (5.1); borra el sitio por defecto de Nginx y las claves de
+  host del paquete (5.6); copia los 4 entregables y el entrypoint. **Sin
   `EXPOSE`.**
 - `entrypoint.sh`: carpetas y propietario de Tor (paso 2) → clave de host si
-  no existe (5.7) → par de claves del evaluador en `/shared` si no existe y su
-  pública en `authorized_keys` 700/600 (5.8) → `nginx -t`, `sshd -t` → los
+  no existe (5.6) → par de claves del evaluador en `/shared` si no existe y su
+  pública en `authorized_keys` 700/600 (5.7) → `nginx -t`, `sshd -t` → los
   tres servicios → `trap` → publica la dirección en `/shared` y en los logs →
   `wait -n`.
 - `docker-compose.yml`: `onion` **sin `ports:`**, red `onion_net`, volúmenes
@@ -951,10 +1070,20 @@ solo conoce el viejo, que apunta a puntos que ya no existen. Solo
 
 ---
 
-## 4. La herramienta de evaluación (`tester/`)
+## Epílogo
+
+### La herramienta de evaluación (`tester/`)
 
 Nada de esto es parte de la solución ni del endurecimiento: es lo que usa el
-evaluador para comprobarla sin instalar Tor Browser.
+evaluador para comprobarla sin instalar Tor Browser. Es el contenedor
+`ft_onion_tester`, con papel opuesto al del servicio:
+
+| | `ft_onion` = la solución | `ft_onion_tester` = la herramienta de evaluación |
+|---|---|---|
+| Archivos | `index.html`, `nginx.conf`, `sshd_config`, `torrc` (los entregables) + `Dockerfile`, `entrypoint.sh` | todo lo que hay en `tester/` |
+| Tor | **publica** el servicio oculto (`SocksPort 0`) | es un **cliente** (`SocksPort 9050`) |
+| SSH | **servidor** `sshd`, configurado por `sshd_config` | **cliente** `ssh`, configurado por `tester/ssh_config` |
+| Puertos publicados | **ninguno** | 8080, 8081 y 9050, solo en `127.0.0.1` |
 
 ```
             máquina del tester                  red Tor (6 relays, sin exit)            contenedor ft_onion
@@ -1002,27 +1131,26 @@ $ curl -s http://localhost:8080/api/status
 Sus puertos (8080, 8081, 9050) son **de la herramienta**, no del servicio, y
 solo en `127.0.0.1`: no se llega a ellos desde otra máquina.
 
----
-
-## 5. Resumen: de cada amenaza a su respuesta
+### Resumen: de cada amenaza a su respuesta
 
 | Amenaza | Respuesta | Comprobado en |
 |---|---|---|
-| Llegar al servidor sin Tor | `listen 127.0.0.1`, `ListenAddress 127.0.0.1`, redes Docker separadas | paso 1, 5.1 |
+| Llegar al servidor sin Tor | `listen 127.0.0.1`, `ListenAddress 127.0.0.1`, redes Docker separadas | paso 1, intro del paso 5 |
 | Exponer puertos | `SocksPort 0`, sin `ports:` ni `EXPOSE`; solo conexiones salientes | paso 2 |
 | Suplantar la dirección | la dirección es la clave pública; clave privada en el volumen | paso 2 |
-| Pistas de versión | `server_tokens off`, `DebianBanner no` | paso 4, 5.8 |
+| Pistas de versión | `server_tokens off`, `DebianBanner no` | paso 4, 5.7 (`DebianBanner`: precaución) |
 | Leer archivos del servidor | `root`, `try_files`, `deny` de ocultos | paso 4 |
 | Métodos de escritura | `return 405` | paso 4 |
-| Desanonimizar al visitante | página sin recursos externos + CSP | paso 4 |
-| Fuerza bruta de contraseñas | solo `publickey`, cuenta con `*` | 5.2 |
-| Entrar como root | `AllowUsers onion`, `PermitRootLogin no` | 5.3 |
-| Inundar sshd | `MaxAuthTries`, `LoginGraceTime`, `MaxStartups`, `HiddenServiceMaxStreams` | 5.4 |
-| Pivotar por túneles | `DisableForwarding yes`, sin sftp | 5.5 |
-| Algoritmos débiles | listas `KexAlgorithms`, `Ciphers`, `MACs`, ed25519 | 5.6 |
-| Cambio de identidad / MITM | clave de host persistente, creada en el primer arranque | 5.7, paso 6 |
+| Desanonimizar al visitante | página sin recursos externos + CSP | paso 4 (precaución en el navegador) |
+| Fuerza bruta de contraseñas | solo `publickey`, cuenta con `*` | 5.1 |
+| Entrar como root | `AllowUsers onion`, `PermitRootLogin no` | 5.2 |
+| Inundar sshd | `MaxStartups`, `LoginGraceTime` (provocados); `MaxAuthTries`, `HiddenServiceMaxStreams` (no provocados) | 5.3 |
+| Pivotar por túneles | `DisableForwarding yes`, `PermitTunnel no`, sin sftp | 5.4 |
+| Algoritmos débiles | listas `KexAlgorithms`, `Ciphers`, `MACs`, ed25519 | 5.5 |
+| Cambio de identidad / MITM | clave de host persistente, creada en el primer arranque | 5.6, paso 6 |
+| Claves en carpetas inseguras | `StrictModes yes` | 5.7 |
 
-## Preguntas clave
+### Preguntas clave
 
 | Pregunta | Respuesta corta |
 |---|---|
@@ -1031,24 +1159,26 @@ solo en `127.0.0.1`: no se llega a ellos desde otra máquina.
 | ¿Cómo llega la petición? | Visitante → 2 relays → punto de encuentro ← 3 relays ← servicio (6 relays; el circuito del servicio tiene un salto más). Tor reenvía al `127.0.0.1:80` de Nginx. |
 | ¿De dónde sale la dirección? | Es la clave pública ed25519 del servicio (+ checksum + versión) en base32. |
 | ¿Se puede suplantar? | No sin la clave privada (`hs_ed25519_secret_key`). |
+| ¿Hace falta un cliente Tor para visitarlo? | Sí, uno que resuelva el nombre (SOCKS5h): el DNS normal no conoce `.onion`. Tor Browser es uno, pero no el único. |
 | ¿Es seguro usar HTTP sin S? | Sí: Tor ya cifra de extremo a extremo y la dirección autentica al servidor. |
 | ¿Por qué Nginx en 127.0.0.1? | Para que solo Tor pueda hablarle: no es accesible ni desde la red de Docker. |
 | ¿Qué IPs ve Nginx? | Solo `127.0.0.1`: no conoce a los visitantes. |
 | ¿`ssh_config` o `sshd_config`? | `sshd_config` es el servidor (el endurecimiento). `tester/ssh_config` es el cliente del evaluador. |
 | ¿Por qué la contraseña es `*` y no `!`? | `!` bloquea la cuenta (sshd rechazaría la clave); `*` solo significa "no hay contraseña". |
 | ¿Por qué no fail2ban? | Todo llega desde `127.0.0.1`: banearía a todos. |
+| ¿Qué hace `MaxStartups 3:50:10`? | Hasta 3 conexiones sin autenticar no descarta nada; desde la 4.ª descarta con probabilidad 50 %, que sube linealmente hasta el 100 % con 10. |
+| ¿Cubre `DisableForwarding` los túneles `tun`? | No: cubre X11, agente, TCP y StreamLocal. El `tun` lo controla `PermitTunnel` (por defecto `no`). |
 | ¿Qué es `sntrup761x25519`? | Intercambio de claves híbrido: clásico (curve25519) + post-cuántico. |
 | ¿Por qué `ssh -m hmac-sha1` conecta? | Los cifrados permitidos son AEAD: el MAC no se usa (`MAC: <implicit>`). |
 | ¿El tester no abre puertos? | Los del tester (8080, 8081, 9050) son de la herramienta de evaluación, no del servicio, y solo en `127.0.0.1`. El servicio no publica ninguno. |
 | ¿Por qué dos contenedores? | Uno es el proyecto; el otro sustituye a Tor Browser para evaluar sin instalar nada. |
 | ¿Por qué redes separadas? | Para demostrar que el único camino entre ellos es Tor. |
-| ¿Por qué tras reiniciar a veces tarda en responder? | La dirección es la misma, pero los puntos de introducción son nuevos. Hasta que Tor publica el descriptor nuevo, la red solo conoce el viejo. |
+| ¿Por qué Docker? | Nada que instalar en la máquina de evaluación, reproducible y sin tocar el anfitrión (ni paquetes, ni firewall, ni puertos). |
+| ¿Por qué tras reiniciar a veces tarda en responder? | La dirección es la misma, pero los puntos de introducción son nuevos. Hasta que Tor publica el descriptor nuevo, la red solo conoce el viejo. Medido: de unos segundos (7 s, 44 s) a más de 5 minutos (321 s). |
 | ¿La dirección cambia al reiniciar? | No: las claves están en el volumen `onion_data`. Solo `make clean` la cambia. |
 | ¿Por qué Chrome no abre el `.onion`? | Lo bloquea aunque tenga proxy. Firefox sí (con DNS por SOCKS) o la pasarela. |
 
----
-
-## Para qué sirve en el mundo real
+### Para qué sirve en el mundo real
 
 **Caso de uso.** Dos técnicas: publicar un servicio **sin revelar su IP ni su
 ubicación** (anonimato del servidor, resistencia a la censura) y **endurecer el

@@ -1,18 +1,53 @@
 # ft_otp: de "una contraseña que cambia" al código de 6 dígitos
 
-Esta guía no empieza por la fórmula de HOTP. Sigue el camino desde el
-problema: dos partes que tienen que ponerse de acuerdo en una contraseña que
-cambia cada 30 segundos **sin hablar entre ellas**. Cada pieza del programa
-(secreto compartido, contador, HMAC, truncado, `mod 10^6`, cifrar la clave en
-disco) aparece como respuesta a un problema que se ve antes. El código de
-[`ft_otp`](../ft_otp) sale al final de cada sección, como conclusión.
+## 0. El problema
 
-**Dónde se ejecuta todo.** Desde la carpeta `ft_otp/` (la raíz del proyecto),
-en Linux (o WSL), con el entorno virtual activado (sección 1). Los archivos de
-prueba están en `manual/samples/`.
+**Qué pide el enunciado.** Un programa con dos órdenes:
 
-**Qué es real y qué varía.** Todas las salidas son reales, copiadas de una
-ejecución. Cambian de una ejecución a otra:
+- `-g`: recibe una clave hexadecimal de al menos 64 caracteres y la guarda
+  **cifrada** en `ft_otp.key`;
+- `-k`: a partir de esa clave, imprime una contraseña temporal de **6
+  dígitos**, "aleatoria", y distinta cada vez que se pide un rato después.
+
+Con dos condiciones: usar **HOTP (RFC 4226)** y **no** usar una librería de
+TOTP. Y una pista: se comprueba comparando con `oathtool --totp $(cat key.hex)`.
+
+**Qué tenemos.** El enunciado, con un ejemplo de uso (`echo -n "NEVER GONNA
+GIVE YOU UP" > key.txt`, `./ft_otp -g key.hex`, `./ft_otp -k ft_otp.key`);
+los dos RFC; `oathtool` como referencia; Python con su biblioteca estándar
+(`hmac`, `hashlib`) y la posibilidad de instalar la librería `cryptography`
+para el cifrado.
+
+**Qué no sabemos todavía.**
+
+- Cómo pueden el servidor y nuestro móvil mostrar el **mismo** número de 6
+  dígitos, que cambia cada 30 s, sin comunicarse para acordarlo.
+- Cómo se convierte una operación criptográfica (que da bytes) en un número
+  corto que una persona pueda teclear, y que además coincida con `oathtool`.
+- Qué significa exactamente "cifrado" aquí: con qué se cifra, dónde se guarda
+  la clave que descifra y qué debe pasar si alguien toca `ft_otp.key`.
+
+---
+
+## 1. Preparar el entorno
+
+Todo se ejecuta desde la carpeta `ft_otp/` (la raíz del proyecto), en Linux (o
+WSL), con el entorno virtual activado. Los archivos de prueba están en
+`manual/samples/`.
+
+```sh
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt     # cryptography (cifrar ft_otp.key) y qrcode (bonus)
+chmod +x ft_otp
+```
+
+`ft_otp` es un script de Python sin extensión con *shebang*
+`#!/usr/bin/env python3`: con el entorno activado, `./ft_otp` usa el Python de
+`.venv`, que tiene `cryptography`.
+
+**Qué es real y qué varía.** Todas las salidas de esta guía son reales,
+copiadas de ejecuciones en Linux (Debian 12). Cambian de una ejecución a otra:
 
 - los **códigos de `-k`**: dependen de la hora. Los de esta guía se tomaron en
   el instante `1797079497` (2026-12-12 12:44:57 UTC); para poder repetirlos,
@@ -32,50 +67,9 @@ crean la clave maestra en `~/.ft_otp/` (sección 6).
 
 ---
 
-## 0. El problema
-
-El enunciado pide un programa con dos órdenes:
-
-- `-g`: recibe una clave hexadecimal de al menos 64 caracteres y la guarda
-  **cifrada** en `ft_otp.key`;
-- `-k`: a partir de esa clave, imprime una contraseña temporal de **6
-  dígitos**, "aleatoria", y distinta cada vez que se pide un rato después.
-
-Con dos condiciones: usar **HOTP (RFC 4226)** y **no** usar una librería de
-TOTP. Y una pista: se comprueba comparando con `oathtool --totp $(cat key.hex)`.
-
-La pregunta de fondo es la de cualquier app de autenticación: el servidor y tu
-móvil muestran el **mismo** número de 6 dígitos, que cambia cada 30 s, y no se
-comunican para acordarlo. ¿Cómo?
-
-- No puede ser aleatorio de verdad: cada lado sacaría un número distinto.
-- Tiene que salir de algo que **los dos tienen**: un **secreto** que se reparte
-  una vez (la clave de `-g`, o el QR del bonus).
-- Y de algo que **los dos ven cambiar a la vez** sin hablar: un **contador**.
-  El reloj es un contador que ya comparten.
-
-Así que buscamos una función `código = f(secreto, contador)` que dé siempre lo
-mismo con las mismas entradas, y que sin el secreto sea imposible de
-adivinar. El resto de la guía es construir esa `f`.
-
----
-
-## 1. Preparar el entorno
-
-```sh
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt     # cryptography (cifrar ft_otp.key) y qrcode (bonus)
-chmod +x ft_otp
-```
-
-`ft_otp` es un script de Python sin extensión con *shebang*
-`#!/usr/bin/env python3`: con el entorno activado, `./ft_otp` usa el Python de
-`.venv`, que tiene `cryptography`.
-
----
-
 ## 2. Primer contacto: el ejemplo del enunciado
+
+Empezamos por lo único que tenemos, el ejemplo del enunciado:
 
 ```
 $ echo -n "NEVER GONNA GIVE YOU UP" > key.txt
@@ -83,9 +77,10 @@ $ ./ft_otp -g key.txt
 ./ft_otp: error: key must be 64 hexadecimal characters.
 ```
 
-El enunciado esconde (`[..]`) cómo se crea `key.hex`. Una forma: 32 bytes
-aleatorios escritos en hexadecimal (la clave cambia en cada ejecución, y con
-ella el código):
+Falla, y es lo esperado: eso no es una clave hexadecimal. El enunciado esconde
+(`[..]`) cómo se crea `key.hex`. Probamos una forma: 32 bytes aleatorios
+escritos en hexadecimal (la clave cambia en cada ejecución, y con ella el
+código):
 
 ```
 $ openssl rand -hex 32 | tr -d '\n' > key.hex
@@ -100,8 +95,9 @@ $ ./ft_otp -k ft_otp.key
 (`tr -d '\n'` quita el salto de línea final para que `wc -c` cuente 64
 exactos; `ft_otp` acepta la clave con o sin él.)
 
-A partir de aquí se usa una clave **fija**, `manual/samples/key.hex`, para que
-los resultados se puedan repetir:
+Ya sale un número de 6 dígitos, pero con una clave aleatoria no podemos
+repetir nada. A partir de aquí usamos una clave **fija**,
+`manual/samples/key.hex`, para que los resultados se puedan repetir:
 
 ```
 $ cat manual/samples/key.hex; echo
@@ -111,6 +107,9 @@ Key was successfully saved in ft_otp.key.
 $ ./ft_otp -k ft_otp.key
 141318
 ```
+
+La pregunta ahora es doble: qué cuenta como clave válida (sección 3) y de
+dónde sale ese `141318` (sección 4).
 
 ---
 
@@ -139,31 +138,23 @@ Key was successfully saved in ft_otp.key.
 Cada caso responde a una decisión:
 
 - **Archivo o clave.** El ejemplo del enunciado pasa un archivo
-  (`-g key.hex`), pero el texto dice "recibe como argumento una clave". Se
-  aceptan las dos: si el argumento es un archivo que existe, se lee; si no, el
-  propio argumento es la clave. Por eso `nofile.hex` da el error de clave y no
-  "archivo no encontrado".
+  (`-g key.hex`), pero el texto dice "recibe como argumento una clave".
+  Aceptamos las dos: si el argumento es un archivo que existe, se lee; si no,
+  el propio argumento es la clave. Por eso `nofile.hex` da el error de clave y
+  no "archivo no encontrado".
 - **`strip()`.** `echo "..." > key.hex` y los editores añaden un `\n` al
   final. Sin quitarlo, `key_newline.hex` se rechazaría siendo correcta.
 - **Al menos 64**, no exactamente 64: `long.hex` vale. 64 caracteres hex = 32
   bytes = 256 bits, imposibles de adivinar por fuerza bruta.
 - **Longitud par.** Cada byte son 2 caracteres hex (`ff` = 255): con 65
-  sobraría medio byte.
+  sobraría medio byte (`odd.hex` falla por esto, no por la longitud mínima).
 - **Solo `0-9a-fA-F`**, y se guarda en minúsculas para que sea siempre igual.
 
-**Conclusión: `read_hex_key()` (líneas 71-86)**
-
-```python
-if os.path.isfile(arg):
-    ...                     # leer el archivo
-else:
-    key = arg
-key = key.strip()
-if (len(key) < MIN_KEY_LENGTH or len(key) % 2 != 0
-        or not all(c in string.hexdigits for c in key)):
-    raise OTPError(f"key must be {MIN_KEY_LENGTH} hexadecimal characters.")
-return key.lower()
-```
+> **Detalle del mensaje.** El error dice "must be 64 hexadecimal characters",
+> pero lo que se comprueba es "64 **o más**, y par": `long.hex` (128) se
+> acepta y `odd.hex` (65) se rechaza con el mismo texto. Es una imprecisión
+> menor del mensaje, no del comportamiento; la dejamos tal cual porque copia el
+> del enunciado.
 
 `OTPError` es una excepción propia para los errores "esperados": `main()` la
 convierte en el mensaje `./ft_otp: error: ...` en lugar de un *traceback*.
@@ -172,7 +163,16 @@ convierte en el mensaje `./ft_otp: error: ...` en lugar de un *traceback*.
 
 ## 4. Construir el código, pieza a pieza
 
-Ya tenemos el secreto: 32 bytes. Falta `f(secreto, contador)`.
+Ya tenemos el secreto: 32 bytes. Falta una función `código = f(secreto,
+contador)`. Razonamos qué tiene que cumplir:
+
+- No puede ser aleatorio de verdad: cada lado sacaría un número distinto.
+- Tiene que salir de algo que **los dos tienen**: un **secreto** que se reparte
+  una vez (la clave de `-g`, o el QR del bonus).
+- Y de algo que **los dos ven cambiar a la vez** sin hablar: un **contador**.
+  El reloj es un contador que ya comparten.
+- Con las mismas entradas debe dar siempre lo mismo, y sin el secreto debe ser
+  imposible de adivinar.
 
 ### 4.1 El contador: la hora
 
@@ -186,7 +186,7 @@ $ date +%s
 ```
 
 Pero cambia cada segundo: daría a la persona 1 segundo para teclear el código.
-Se agrupa en **ventanas de 30 s** con una división entera:
+Lo agrupamos en **ventanas de 30 s** con una división entera:
 
 ```
 $ python3 -c 'print(1797079497 // 30)'
@@ -200,8 +200,32 @@ cada minuto. Esto es **TOTP** (RFC 6238): el contador es el tiempo.
 
 Necesitamos una función que con la clave y el contador dé siempre lo mismo,
 pero que sin la clave sea imposible de calcular o predecir. Eso es un **HMAC**:
-una "firma" de un mensaje con una clave. HOTP usa HMAC-SHA1, con el contador
-escrito como **8 bytes big-endian** (el byte más significativo primero):
+una "firma" de un mensaje con una clave. HOTP usa HMAC-SHA1.
+
+Primer intento, el más ingenuo: el mensaje es el contador escrito como texto,
+`b"59902649"`. Lo pasamos por HMAC-SHA1, hacemos el truncado y el `mod 10^6`
+del RFC (los vemos en 4.3-4.5; por ahora basta saber que reducen los 20 bytes
+a 6 dígitos) y comparamos con `oathtool --hotp` con el mismo contador:
+
+```
+$ python3 - <<'PY'
+import hmac, hashlib, struct
+key = bytes.fromhex(open("manual/samples/key.hex").read().strip())
+digest = hmac.new(key, b"59902649", hashlib.sha1).digest()
+offset = digest[-1] & 0x0F
+code = struct.unpack(">I", digest[offset:offset+4])[0] & 0x7FFFFFFF
+print("contador como texto:", digest.hex(), "->", str(code % 10**6).zfill(6))
+PY
+contador como texto: 1881eed7250dbe37464a97c116bc8b0e9a249d13 -> 046142
+$ oathtool --hotp -c 59902649 $(cat manual/samples/key.hex)
+141318
+```
+
+`046142` frente a `141318`: no coincide. `oathtool` no firma el texto
+`"59902649"`, y el RFC lo dice (sección 5.1 del RFC 4226): el mensaje es el
+contador como **entero de 8 bytes, big-endian** (el byte más significativo
+primero). Probamos con `struct.pack(">Q", counter)` (`>` = big-endian, `Q` =
+entero de 8 bytes sin signo):
 
 ```
 $ python3 - <<'PY'
@@ -215,10 +239,12 @@ PY
 59902650 00 00 00 00 03 92 0a ba -> a69588b7892b4e2681fcf22c87c2a0965b85ff82
 ```
 
-Lo que se observa:
+Aplicando ahora el mismo truncado y el `mod 10^6` a este HMAC, sale `141318`
+(lo comprobamos paso a paso en 4.3-4.5) y `oathtool` da `141318`: coincide. Lo
+que se observa:
 
-- `struct.pack(">Q", ...)`: `>` = big-endian, `Q` = entero de 8 bytes sin
-  signo. Es el formato que fija el RFC; con otro orden de bytes los códigos no
+- El mensaje de 8 bytes (`00 00 00 00 03 92 0a b9`) no es el texto: es el
+  mismo número, `59902649`, en binario. Con otro orden de bytes los códigos no
   coincidirían con nadie.
 - El contador cambia en 1 y los 20 bytes cambian **por completo**. Por eso el
   código "parece aleatorio": no lo es (mismo secreto y misma hora, mismo
@@ -232,10 +258,31 @@ Lo que se observa:
 
 ### 4.3 Problema: 20 bytes no se pueden teclear
 
-Hay que reducir 20 bytes a un número corto. Podríamos coger siempre los 4
-primeros, pero el RFC hace algo más: el **truncado dinámico**. Los 4 bits bajos
-del **último byte** (un valor de 0 a 15) dicen **desde qué posición** leer 4
-bytes. Como mucho, 15 + 4 = 19: siempre cabe en los 20.
+Hay que reducir 20 bytes a un número corto. Lo primero que probamos es lo más
+simple: quedarnos siempre con los 4 primeros bytes (con la máscara y el módulo
+de 4.4 y 4.5) y compararlo con `oathtool` con dos contadores:
+
+```
+$ python3 - <<'PY'
+import hmac, hashlib, struct
+key = bytes.fromhex(open("manual/samples/key.hex").read().strip())
+for c in (59902649, 59902650):
+    d = hmac.new(key, struct.pack(">Q", c), hashlib.sha1).digest()
+    first = (struct.unpack(">I", d[:4])[0] & 0x7FFFFFFF) % 10**6
+    print(c, "4 primeros bytes ->", str(first).zfill(6))
+PY
+59902649 4 primeros bytes -> 141318
+59902650 4 primeros bytes -> 334071
+$ oathtool --hotp -c 59902649 $(cat manual/samples/key.hex); oathtool --hotp -c 59902650 $(cat manual/samples/key.hex)
+141318
+245931
+```
+
+El primero coincide (por casualidad, como se ve a continuación) y el segundo
+no: leer siempre los 4 primeros bytes no es lo que hace el RFC. El RFC hace
+algo más: el **truncado dinámico**. Los 4 bits bajos del **último byte** (un
+valor de 0 a 15) dicen **desde qué posición** leer 4 bytes. Como mucho, 15 + 4
+= 19: siempre cabe en los 20.
 
 La posición cambia con cada HMAC (por eso "dinámico"):
 
@@ -252,6 +299,10 @@ PY
 59902650 último byte: 0x82 -> offset 2
 59902651 último byte: 0x6 -> offset 6
 ```
+
+Con `59902649` el offset es 0: leer los 4 primeros y leer "desde el offset"
+es lo mismo, y por eso coincidía. Con `59902650` el offset es 2 y los 4
+primeros bytes eran los equivocados.
 
 ### 4.4 Problema: el bit de signo
 
@@ -307,9 +358,9 @@ $ oathtool --hotp -c 59902653 $(cat manual/samples/key.hex)
 `zfill(6)` rellena con ceros a la izquierda: el enunciado pide "siempre el
 mismo formato, 6 dígitos", y `oathtool` también los conserva.
 
-### Conclusión: `hotp()` y `totp()` (líneas 46-64)
+### Juntamos las piezas: `hotp()` y `totp()`
 
-Todas las piezas juntas son la sección 5.3 del RFC 4226:
+Todo lo anterior es la sección 5.3 del RFC 4226:
 
 ```python
 def hotp(key, counter, digits=DIGITS):
@@ -335,9 +386,10 @@ está prohibida.
 `DIGITS = 6` y `TIME_STEP = 30` son los valores por defecto del RFC 6238 y de
 `oathtool`: con otros, los códigos no coincidirían con la referencia.
 
-> **¿Y si el reloj está mal?** Saldrían otros contadores y otros códigos. TOTP
-> necesita relojes sincronizados (NTP). Los servidores reales suelen aceptar
-> también la ventana anterior y la siguiente para tolerar pequeños desfases.
+> **¿Y si el reloj está mal?** Saldrían otros contadores y otros códigos
+> (lo dice el RFC; no lo probamos). TOTP necesita relojes sincronizados (NTP).
+> Los servidores reales suelen aceptar también la ventana anterior y la
+> siguiente para tolerar pequeños desfases.
 
 ---
 
@@ -348,7 +400,7 @@ independientes.
 
 ### 5.1 Con `oathtool` (la referencia del enunciado)
 
-Si no está instalado y no se tiene `root`, se puede usar sin instalar,
+Si no está instalado y no tenemos `root`, podemos usarlo sin instalar,
 extrayendo los paquetes de Ubuntu/Debian en una carpeta temporal:
 
 ```sh
@@ -399,9 +451,8 @@ $ oathtool --hotp -c 0 -w 9 3132333435363738393031323334353637383930
 ```
 
 Para pasar las mismas tablas por las funciones **del programa**, sin la parte
-de `-k` ni la hora actual, se puede cargar `ft_otp` como módulo (no tiene
-extensión `.py`, de ahí el `SourceFileLoader`; `-B` evita crear
-`__pycache__/`):
+de `-k` ni la hora actual, cargamos `ft_otp` como módulo (no tiene extensión
+`.py`, de ahí el `SourceFileLoader`; `-B` evita crear `__pycache__/`):
 
 ```
 $ python3 -B - <<'PY'
@@ -473,20 +524,110 @@ cruza un cambio de ventana.)
 
 ## 6. Guardar la clave: el problema del cifrado
 
-El enunciado pide que `ft_otp.key` esté **cifrado**. Primero, qué hay dentro
-(el contenido cambia en cada `-g`):
+El enunciado pide que `ft_otp.key` esté **cifrado**. Hasta ahora, `-g` ya
+escribía algo: ¿qué necesitamos exactamente de ese cifrado?
+
+### 6.1 Qué necesitamos
+
+- **Que el archivo no se pueda leer.** Es el objetivo obvio: quien consiga
+  `ft_otp.key` no debe ver la clave.
+- **Que una modificación se detecte.** Si alguien (o un fallo de disco)
+  cambia el archivo, `-k` tiene que **fallar**, no imprimir un código
+  equivocado sin avisar.
+- **No gestionar un IV a mano.** Un cifrado por bloques necesita un vector de
+  inicialización aleatorio distinto en cada cifrado; equivocarse con él es un
+  error clásico.
+
+Lo primero que se nos ocurre es **AES** (en modo CBC, el habitual). Vemos qué
+pasa con la segunda condición: ciframos la clave del ejemplo con AES-CBC, le
+cambiamos **un bit** al texto cifrado y descifrado:
+
+```
+$ python3 - <<'PY'
+import os
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+from cryptography.hazmat.primitives import padding
+key, iv = os.urandom(16), os.urandom(16)
+secret = b"b1326807daee7f9e604c91149381ee71a5bbf70665f7d128680f8476ee48057c"
+p = padding.PKCS7(128).padder(); data = p.update(secret)+p.finalize()
+e = Cipher(algorithms.AES(key), modes.CBC(iv)).encryptor()
+ct = bytearray(e.update(data)+e.finalize())
+print("cifrado  :", bytes(ct).hex()[:48], "...")
+ct[20] ^= 0x01
+d = Cipher(algorithms.AES(key), modes.CBC(iv)).decryptor()
+out = d.update(bytes(ct))+d.finalize()
+print("descifrado sin error:", out)
+PY
+cifrado  : 57d3c5f6f9b6b7b2f7c37532954d2bd4c5432e89a302381e ...
+descifrado sin error: b'b1326807daee7f9e\xd1\xaesJ\xc4>\xf2\x03\xa8\x10XHe\x96\xa89a5bbg70665f7d128680f8476ee48057c\x10\x10\x10\x10\x10\x10\x10\x10\x10\x10\x10\x10\x10\x10\x10\x10'
+```
+
+(Las dos primeras líneas de la clave cambian porque `key` e `iv` son
+aleatorios, pero el efecto se repite.) AES **no avisa de nada**: un bit
+cambiado estropea un bloque entero (los bytes raros) y cambia un carácter del
+siguiente (`5bbf` pasa a `5bbg`), y el descifrado termina sin error. Con una
+clave así, `-k` imprimiría un código equivocado. El cifrado, por sí solo,
+protege la **confidencialidad**, no la **integridad**.
+
+Para detectar cambios hace falta además un **MAC** (un HMAC) sobre el
+resultado, y comprobarlo **antes** de descifrar. Hacerlo a mano (elegir el
+orden correcto, comparar en tiempo constante, no reutilizar claves) es
+justo lo que queremos evitar. El formato **Fernet** de la librería
+`cryptography` empaqueta las tres cosas:
+
+- **AES-128-CBC** para cifrar, con un **IV aleatorio** en cada cifrado;
+- **HMAC-SHA256** sobre todo el token: si cambia un solo byte, el descifrado
+  **falla** en lugar de devolver basura;
+- una **fecha** de cifrado y un byte de versión en la cabecera.
+
+### 6.2 Comprobamos que Fernet hace lo que necesitamos
 
 ```
 $ ./ft_otp -g manual/samples/key.hex
 Key was successfully saved in ft_otp.key.
 $ cat ft_otp.key; echo
-gAAAAABrHUOZnJtzO7ubk243TYC5emouaFt9h2BWTwkjP823m1LS1z2fdg-16gnmbSiVeY4QgmqhuLcBjJj4HFt8faDuenjg692F7RLQ8tQuCdc8wVPcY49p3wrp0eoKTtEBO22EBB6z4RAQUnIZbo1QHuMw-SPZg8CCDTAu9JqtZnl4FwBiD3M=
+gAAAAABrHvKV2wnHTRDLddnhSJNv46shKHZG8oxv5qxHGNpi2ztH0powke_CitdXHuIkJE9uIzpUQMh5MQmJFIBaAemvfAkfw8Szht11_enPqKZCsocjZ5RZvZ8Mb1m7-ACa7CD5ij_Wco1huz1-rCZEUbqkqF_3pAm-z18xkZLeDuVXZbAggGI=
 $ grep -c "$(cat manual/samples/key.hex)" ft_otp.key
 0
 ```
 
-La clave no aparece. Pero cifrar crea un problema nuevo: para descifrar, el
-programa necesita **otra clave**. ¿Dónde se guarda esa?
+- **No se lee la clave.** (El contenido cambia en cada `-g`; el `0` de `grep`
+  confirma que la clave en claro no aparece.)
+
+Dos observaciones más:
+
+```
+$ md5sum ft_otp.key; ./ft_otp -g manual/samples/key.hex >/dev/null; md5sum ft_otp.key
+1025ac936c83b4e2893f40c689040524  ft_otp.key
+4ed10a27205330cc13dc3333a4100b1f  ft_otp.key
+$ head -c 12 ft_otp.key | base64 -d 2>/dev/null | xxd
+00000000: 8000 0000 006b 1ef2 95                   .....k...
+```
+
+- **Cifrar dos veces la misma clave da archivos distintos**: es el IV
+  aleatorio.
+- **Siempre empieza por `gAAAAA`**: decodificado, es un byte `0x80` (versión
+  del formato) seguido de la fecha de cifrado en 8 bytes, en segundos desde
+  1970 (aquí `00 00 00 00 6b 1e f2 95...`; 12 caracteres base64 dan solo 9 de
+  los bytes), cuyos primeros bytes son ceros.
+
+Y ahora la condición que AES solo no cumplía: cambiamos un carácter del
+archivo cifrado (`bad.key` es una copia con el carácter 20 cambiado por `X`):
+
+```
+$ sed 's/./X/20' ft_otp.key > bad.key && ./ft_otp -k bad.key; echo "exit $?"
+./ft_otp: error: 'bad.key' is not a valid key file (not encrypted by ft_otp -g, modified, or made on another machine).
+exit 1
+```
+
+`-k` falla en lugar de dar un código: es el HMAC-SHA256 de Fernet. (Si el
+carácter 20 ya era una `X`, 1 vez de cada 64, el archivo no cambia y sale un
+código: se repite con un `-g` nuevo.)
+
+### 6.3 Problema: ¿dónde se guarda la clave de Fernet?
+
+Cifrar crea un problema nuevo: para descifrar, el programa necesita **otra
+clave**. ¿Dónde se guarda esa?
 
 - Si se pidiera una contraseña al usuario, `-k` no funcionaría como en el
   ejemplo del enunciado (no pide nada).
@@ -499,20 +640,19 @@ legible solo por su dueño:
 
 ```
 $ ls -ld ~/.ft_otp ~/.ft_otp/master.key ft_otp.key
-drwx------ 2 ddel-bla ddel-bla 4096 Dec  8 19:28 /home/ddel-bla/.ft_otp
--rw------- 1 ddel-bla ddel-bla   44 Dec  8 19:28 /home/ddel-bla/.ft_otp/master.key
--rw------- 1 ddel-bla ddel-bla  184 Dec 12 13:52 ft_otp.key
+drwx------ 2 root root 4096 Dec 13 19:31 /root/.ft_otp
+-rw------- 1 root root   44 Dec 13 19:31 /root/.ft_otp/master.key
+-rw------- 1 root root  184 Dec 13 19:31 ft_otp.key
 ```
 
-Carpeta 700, archivos 600. (La clave maestra es de días antes: se crea en el
-primer `-g` y los siguientes la reutilizan.) Si `ft_otp.key` sale de la
-máquina (git, copias de seguridad, carpetas compartidas), no sirve de nada sin
-la clave maestra. Para verlo sin tocar la de verdad, se lanza `-k` con otra
-carpeta personal, vacía:
+Carpeta 700, archivos 600. (La clave maestra se crea en el primer `-g` y los
+siguientes la reutilizan.) Si `ft_otp.key` sale de la máquina (git, copias de
+seguridad, carpetas compartidas), no sirve de nada sin la clave maestra. Para
+verlo sin tocar la de verdad, lanzamos `-k` con otra carpeta personal, vacía:
 
 ```
 $ HOME=$(mktemp -d) ./ft_otp -k ft_otp.key
-./ft_otp: error: no master key found in /tmp/tmp.GLytinvC75/.ft_otp/master.key: save a key first with -g.
+./ft_otp: error: no master key found in /tmp/tmp.g1YNe6k6xi/.ft_otp/master.key: save a key first with -g.
 ```
 
 (La ruta temporal cambia en cada ejecución.)
@@ -523,92 +663,43 @@ $ HOME=$(mktemp -d) ./ft_otp -k ft_otp.key
 > contraseña cada vez. Es el mismo compromiso que hacen las apps de
 > autenticación al guardar sus claves en el móvil.
 
-### Con qué se cifra: Fernet
+### 6.4 Escribir los archivos sin ventana de exposición
 
-Dos observaciones sobre `ft_otp.key`:
+Los dos archivos (`master.key` y `ft_otp.key`) son secretos. Si hiciéramos
+`open()` y después `chmod 600`, durante un instante el archivo existiría con
+los permisos por defecto (normalmente legibles por todos). **Precaución, no
+observado:** no medimos esa ventana; evitarla cuesta una línea. Por eso el
+archivo se crea **ya** con 600 (`os.open(..., 0o600)`) y se vuelve a fijar
+con `chmod` por si existía antes con otros permisos. Lo comprobamos con el
+`ls -l` de 6.3: los dos archivos salen `-rw-------`.
 
-```
-$ md5sum ft_otp.key; ./ft_otp -g manual/samples/key.hex >/dev/null; md5sum ft_otp.key
-d86c7a54ec3f1ea6ae3f270b6edce719  ft_otp.key
-0cbc5443c8f1a8258411eec53749ad14  ft_otp.key
-$ head -c 12 ft_otp.key | base64 -d 2>/dev/null | xxd
-00000000: 8000 0000 006b 1d43 99                   .....k.C.
-```
-
-- **Cifrar dos veces la misma clave da archivos distintos.**
-- **Siempre empieza por `gAAAAA`**: decodificado, es un byte `0x80` (versión
-  del formato) seguido de la fecha de cifrado en 8 bytes, en segundos desde
-  1970 (aquí `00 00 00 00 6b 1d 43 99...`; 12 caracteres base64 dan solo 9 de
-  los bytes), cuyos primeros bytes son ceros.
-
-Es el formato **Fernet** de la librería `cryptography`:
-
-- **AES-128-CBC** para cifrar, con un **IV aleatorio** en cada cifrado (por eso
-  dos cifrados de lo mismo son distintos);
-- **HMAC-SHA256** sobre todo el token: si cambia un solo byte, el descifrado
-  **falla** en lugar de devolver basura. Se comprueba en la sección 7.
-
-### Escribir el archivo sin ventana de exposición
-
-Si se hiciera `open()` y después `chmod 600`, durante un instante el archivo
-existiría con los permisos por defecto (normalmente legible por todos). Por
-eso se crea **ya** con 600.
-
-**Conclusión: `write_private()`, `master_key()`, `store_hex_key()` (líneas 89-120)**
-
-```python
-def write_private(path, data):
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)  # nace con 600
-    with os.fdopen(fd, "wb") as f:
-        f.write(data)
-    os.chmod(path, 0o600)   # por si el archivo ya existía con otros permisos
-
-def master_key(create):
-    if os.path.isfile(MASTER_FILE):           # ~/.ft_otp/master.key
-        ...                                   # leerla
-    if not create:                            # en -k: sin ella no se descifra
-        raise OTPError(...)
-    os.makedirs(MASTER_DIR, mode=0o700, exist_ok=True)
-    key = Fernet.generate_key()               # 32 bytes del generador seguro del sistema
-    write_private(MASTER_FILE, key)
-    return key
-
-def store_hex_key(hex_key):
-    token = Fernet(master_key(create=True)).encrypt(hex_key.encode())
-    write_private(KEY_FILE, token)
-```
-
-`save_key()` (líneas 117-120) solo junta `read_hex_key()` + `store_hex_key()`
-+ el mensaje de confirmación. Están separadas porque el bonus `-q` también
-guarda la clave, sin repetir el mensaje.
+Con esto `-g` queda así: `read_hex_key()` valida (sección 3), `store_hex_key()`
+cifra y escribe, y el mensaje de confirmación va aparte porque el bonus `-q`
+también guarda la clave sin repetirlo.
 
 ---
 
 ## 7. Cuando algo va mal
 
+Ya vimos que un archivo modificado hace fallar `-k`. ¿Qué otras cosas pueden
+salir mal al leer `ft_otp.key`?
+
 ```
 $ ./ft_otp -k manual/samples/key.hex
 ./ft_otp: error: 'manual/samples/key.hex' is not a valid key file (not encrypted by ft_otp -g, modified, or made on another machine).
-$ sed 's/./X/20' ft_otp.key > bad.key && ./ft_otp -k bad.key
-./ft_otp: error: 'bad.key' is not a valid key file (not encrypted by ft_otp -g, modified, or made on another machine).
 $ ./ft_otp -k missing.key
 ./ft_otp: error: cannot read 'missing.key': no such file or directory.
 ```
 
 - Una clave **en claro** se rechaza: no es un token Fernet.
-- Un solo carácter cambiado se detecta: falla el HMAC-SHA256 de Fernet.
-  (`bad.key` es una copia con el carácter 20 cambiado por `X`. Si ya era una
-  `X`, 1 vez de cada 64, el archivo no cambia y sale un código: se repite con
-  un `-g` nuevo.)
+- Un archivo **inexistente** da un error de lectura propio, no un *traceback*.
 - Un archivo cifrado con **otra clave maestra** (otro usuario u otra máquina)
-  da el mismo error: para Fernet es indistinguible de uno modificado.
+  da el mismo error que uno modificado: para Fernet es indistinguible. Por eso
+  el mensaje enumera las tres causas posibles. (Es lo que dice el diseño de
+  Fernet; aquí solo probamos la clave maestra ausente, arriba, y el archivo
+  modificado.)
 
-**Conclusión: `load_key()` (líneas 180-191)** lee el archivo (si falla,
-`cannot read ...`), lo descifra con la clave maestra (si Fernet lanza
-`InvalidToken`, `not a valid key file`) y convierte la clave hex en bytes con
-`bytes.fromhex()` para el HMAC.
-
-### Errores de uso
+### ¿Qué pasa si me equivoco de opción?
 
 ```
 $ ./ft_otp
@@ -622,7 +713,12 @@ usage: ./ft_otp [-h] (-g KEY | -k FILE | -q [KEY])
 ./ft_otp: error: argument -k: expected one argument
 ```
 
-Los códigos de salida distinguen los dos tipos de error:
+`argparse` con un **grupo mutuamente excluyente y obligatorio** (`-g`, `-k`
+**o** `-q`, nunca ninguno ni dos) da estos errores. `prog=sys.argv[0]` hace que
+salgan como `./ft_otp: error: ...`, igual que en el ejemplo del enunciado.
+
+¿Y cómo lo sabe un script? Con los códigos de salida, que distinguen los dos
+tipos de error:
 
 ```
 $ ./ft_otp -g key.txt; echo "exit $?"
@@ -634,20 +730,27 @@ usage: ./ft_otp [-h] (-g KEY | -k FILE | -q [KEY])
 exit 2
 ```
 
+Los errores propios (`OTPError`) y del sistema (`OSError`: sin permisos,
+disco lleno...) salen con el mismo formato y código **1**; los de uso de
+`argparse`, con **2**. Además, el código de `-k` es lo **único** que va a
+`stdout`; los errores van a `stderr`, así que `./ft_otp -k ft_otp.key` se
+puede usar en scripts.
+
 ### La salida se cierra antes de tiempo
 
-Ver solo el principio de la salida de `-q` (el QR es largo) parece inocente,
-pero el primer intento acababa con un error:
+Queremos ver solo el principio de la salida de `-q` (el QR es largo). Parece
+inocente, pero la primera versión acababa con un error. Lo reproducimos con una
+copia del programa sin el arreglo (por eso el nombre en el mensaje):
 
 ```
-$ ./ft_otp -q manual/samples/key.hex | head -4; echo "exit ${PIPESTATUS[0]}"
+$ ./ft_otp_old -q manual/samples/key.hex | head -4; echo "exit ${PIPESTATUS[0]}"
 Key was successfully saved in ft_otp.key.
 
 Scan this QR code with Google Authenticator, Authy, etc.:
 
-./ft_otp: error: [Errno 32] Broken pipe
+/tmp/ft_otp_old: error: [Errno 32] Broken pipe
 exit 1
-$ ./ft_otp -k ft_otp.key | head -0; echo "exit ${PIPESTATUS[0]}"
+$ ./ft_otp_old -k ft_otp.key | head -0; echo "exit ${PIPESTATUS[0]}"
 Exception ignored in: <_io.TextIOWrapper name='<stdout>' mode='w' encoding='utf-8'>
 BrokenPipeError: [Errno 32] Broken pipe
 exit 120
@@ -684,19 +787,6 @@ exit 141
 
 La clave ya se había guardado antes de escribir nada, así que `-q` no deja
 nada a medias.
-
-**Conclusión: `main()` (líneas 198-231)**
-
-- `argparse` con un **grupo mutuamente excluyente y obligatorio**: `-g`, `-k`
-  **o** `-q`, nunca ninguno ni dos. `argparse` da el error y sale con **2**.
-- `prog=sys.argv[0]`: los errores salen como `./ft_otp: error: ...`, igual
-  que en el ejemplo del enunciado.
-- Los errores propios (`OTPError`) y del sistema (`OSError`: sin permisos,
-  disco lleno...) salen con el mismo formato y código **1**.
-- Si quien lee la salida la cierra antes de tiempo (`| head`), termina en
-  silencio con código **141**, sin `Broken pipe`.
-- El código de `-k` es lo **único** que va a `stdout`; los errores van a
-  `stderr`. Así `./ft_otp -k ft_otp.key` se puede usar en scripts.
 
 ---
 
@@ -743,8 +833,8 @@ b1326807daee7f9e604c91149381ee71a5bbf70665f7d128680f8476ee48057c
 ```
 
 **La app calculará lo mismo que `-k`.** `algorithm=SHA1&digits=6&period=30`
-son los valores del programa. `oathtool -b` acepta el secreto en Base32, como
-una app:
+son los valores del programa (las mismas constantes que usa `hotp()`).
+`oathtool -b` acepta el secreto en Base32, como una app:
 
 ```
 $ ./ft_otp -k ft_otp.key; oathtool --totp -b WEZGQB625Z7Z4YCMSEKJHAPOOGS3X5YGMX35CKDIB6CHN3SIAV6A
@@ -753,7 +843,8 @@ $ ./ft_otp -k ft_otp.key; oathtool --totp -b WEZGQB625Z7Z4YCMSEKJHAPOOGS3X5YGMX3
 ```
 
 Sin clave, `-q` genera una semilla aleatoria (cambia cada vez) con los mismos
-256 bits que exige `-g`, y la muestra para poder guardarla:
+256 bits que exige `-g` (`secrets.token_hex(32)`, del generador criptográfico
+del sistema), y la muestra para poder guardarla:
 
 ```
 $ ./ft_otp -q
@@ -772,28 +863,31 @@ $ ./ft_otp -q 1234
 ./ft_otp: error: key must be 64 hexadecimal characters.
 ```
 
-**Conclusión (líneas 127-177)**
-
-- `generate_seed()`: `secrets.token_hex(32)`, 64 caracteres hex del
-  generador criptográficamente seguro.
-- `qr_command()`: semilla (aleatoria o validada con `read_hex_key()`) →
-  `store_hex_key()` (así `-k ft_otp.key` da después los códigos de esa
-  semilla) → URI → QR.
-- `otpauth_uri()`: `base64.b32encode(...).rstrip("=")` y los parámetros
-  `algorithm`, `digits`, `period` sacados de las mismas constantes que usa
-  `hotp()`.
-- `print_qr()`: librería `qrcode`, importada solo aquí (sin ella, el resto
-  del programa funciona). Los caracteres de bloque son UTF-8, así que se
-  escriben con un `TextIOWrapper` utf-8 sobre `sys.stdout.buffer`: una consola
-  de Windows en cp1252 fallaría.
+Un detalle práctico: los caracteres del QR son bloques UTF-8, así que se
+escriben en UTF-8 aunque la consola use otra codificación (una consola de
+Windows en cp1252 fallaría); y la librería `qrcode` se importa solo al dibujar
+el QR, así que sin ella el resto del programa funciona. `-q` guarda la clave
+cifrada igual que `-g`, de modo que `-k ft_otp.key` da después los códigos de
+esa semilla.
 
 `manual/index.html` dibuja el mismo QR en el navegador a partir de una clave.
 
 ---
 
-## Mapa del programa
+## Epílogo
 
-Lo construido, en el orden en que lo recorre `main()`:
+### Limpieza
+
+```sh
+rm -f ft_otp.key bad.key key.txt key.hex
+rm -r ~/.ft_otp      # la clave maestra: cualquier ft_otp.key hecho con ella deja de leerse
+deactivate
+```
+
+### Mapa del programa
+
+Lo construido, en el orden en que lo recorre `main()`, con el problema que
+resolvió cada parte:
 
 ```
 main()                      -g KEY | -k FILE | -q [KEY] (exactamente una)
@@ -808,44 +902,47 @@ main()                      -g KEY | -k FILE | -q [KEY] (exactamente una)
              └─ hotp()      contador → HMAC-SHA1 → truncado → 6 dígitos (4.2-4.5)
 ```
 
-## Limpieza
+| Parte | Problema que resolvió |
+|---|---|
+| `read_hex_key()` | Qué cuenta como clave válida: archivo o argumento, `strip()`, mínimo 64, longitud par, solo hex (sección 3). |
+| `hotp()` | Convertir secreto + contador en 6 dígitos que coincidan con `oathtool` (4.2-4.5). |
+| `totp()` | Que los dos lados tengan el mismo contador sin hablar: la hora en ventanas de 30 s (4.1). |
+| `store_hex_key()` | Guardar la clave de forma que no se lea y que una modificación se detecte (Fernet, sección 6). |
+| `master_key()` | Dónde guardar la clave que descifra: fuera del proyecto, 700/600 (6.3). |
+| `write_private()` | No dejar los archivos secretos con permisos amplios ni un instante (6.4). |
+| `save_key()` | Juntar validar + cifrar + mensaje, sin repetir el mensaje en `-q`. |
+| `load_key()` | Leer y descifrar `ft_otp.key`; archivo ilegible o modificado da un error claro, no un código erróneo (sección 7). |
+| `main()` | Exactamente una opción entre `-g`/`-k`/`-q`, errores con un formato y código de salida únicos, tubería cerrada sin ruido (sección 7). |
+| `generate_seed()`, `otpauth_uri()`, `print_qr()`, `qr_command()` | Dar de alta la semilla en una app: semilla aleatoria, URI en Base32 y QR (sección 8). |
 
-```sh
-rm -f ft_otp.key bad.key key.txt key.hex
-rm -r ~/.ft_otp      # la clave maestra: cualquier ft_otp.key hecho con ella deja de leerse
-deactivate
-```
-
----
-
-## Preguntas clave
+### Preguntas clave
 
 | Pregunta | Respuesta corta |
 |---|---|
 | ¿Cómo coinciden servidor y app sin comunicarse? | Comparten un secreto (repartido una vez) y un contador que ven cambiar a la vez: el reloj. |
 | ¿Diferencia entre HOTP y TOTP? | HOTP usa un contador que sube en cada uso; TOTP usa como contador el tiempo en ventanas de 30 s. |
 | ¿Cómo usas HOTP? | `totp()` calcula el contador con la hora y llama a `hotp()`, que es el algoritmo del RFC 4226. |
-| ¿Qué es el truncado dinámico? | Usar los 4 bits bajos del último byte del HMAC como posición para leer 4 bytes. |
+| ¿Por qué el contador va en 8 bytes y no como texto? | Lo fija el RFC (8 bytes big-endian): con el contador como texto salió `046142` en vez de `141318`. |
+| ¿Qué es el truncado dinámico? | Usar los 4 bits bajos del último byte del HMAC como posición para leer 4 bytes. Leer siempre los 4 primeros solo coincide a veces (offset 0). |
 | ¿Por qué `& 0x7FFFFFFF`? | `8e ca 56 06` es 2395624966 sin signo y −1899342330 con signo: sin la máscara, cada lenguaje daría un código distinto. |
 | ¿Por qué 6 dígitos con ceros? | `% 10**6` da hasta 6 cifras y `zfill(6)` rellena: `17016` → `017016`. |
 | ¿Por qué cambia cada 30 s? | `int(time / 30)` es el mismo número durante 30 segundos. |
 | ¿Depende de la zona horaria? | No: `time.time()` cuenta segundos desde 1970 en UTC. |
 | ¿Por qué parece aleatorio si no lo es? | Sale de un HMAC: cambiar el contador en 1 cambia los 20 bytes por completo, de forma impredecible sin la clave. |
 | ¿Cómo sabes que es correcto? | Coincide con `oathtool`, con los vectores de los RFC 4226 y 6238 y con `pyotp` en 500 casos aleatorios. |
-| ¿Cómo está cifrado `ft_otp.key`? | Fernet (AES-128-CBC + HMAC-SHA256). La clave maestra está en `~/.ft_otp/master.key`, con permisos 600. |
+| ¿Por qué no basta con AES? | AES solo da confidencialidad: un bit cambiado se descifra sin error y da basura. Hace falta un MAC; Fernet lo incluye (AES-128-CBC + HMAC-SHA256 + IV). |
+| ¿Dónde está la clave que descifra? | En `~/.ft_otp/master.key`, con permisos 600 en una carpeta 700, fuera del proyecto. |
 | ¿Por qué empieza por `gAAAAA`? | Es el byte de versión `0x80` y la fecha de cifrado, en base64. |
 | ¿Y si modifico `ft_otp.key`? | Falla el HMAC de Fernet y se rechaza. |
 | ¿Y si paso `key.hex` a `-k`? | Se rechaza: no es un archivo cifrado por `-g`. |
-| ¿Por qué 64 caracteres mínimo? | 64 hex = 32 bytes = 256 bits: imposible de adivinar por fuerza bruta. |
+| ¿Por qué 64 caracteres mínimo? | 64 hex = 32 bytes = 256 bits: imposible de adivinar por fuerza bruta. (El mensaje dice "must be 64", pero se aceptan 64 o más.) |
 | ¿Por qué la longitud tiene que ser par? | Cada byte son 2 caracteres hex. |
-| ¿Usas librerías de TOTP? | No. Solo `hmac`/`hashlib` (HMAC-SHA1), `time` (hora) y `cryptography` (cifrar el archivo). |
+| ¿Usas librerías de TOTP? | No. Solo la biblioteca estándar (`hmac`/`hashlib` para HMAC-SHA1, `struct` para el contador, `time` para la hora, `secrets`/`base64` en el bonus), `cryptography` (cifrar el archivo) y `qrcode` (dibujar el QR del bonus). |
 | ¿Qué hace el bonus `-q`? | Genera (o acepta) la semilla, la guarda cifrada y muestra un QR `otpauth://` para darla de alta en una app. |
 | ¿El QR lleva el código o la clave? | La **clave**. La app la lee una vez y genera ella los códigos; un QR con el código caducaría en segundos. |
 | ¿Por qué el QR lleva el secreto en Base32? | Es lo que exige el *Key Uri Format*; decodificado es `key.hex` byte a byte. |
 
----
-
-## Para qué sirve en el mundo real
+### Para qué sirve en el mundo real
 
 **Caso de uso.** Es el **segundo factor (2FA / MFA)** de un inicio de sesión:
 exactamente lo que hay detrás de Google Authenticator, Authy o 1Password. La
